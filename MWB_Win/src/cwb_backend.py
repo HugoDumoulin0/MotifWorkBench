@@ -285,7 +285,7 @@ def run_perl_cqp_script(
             cwd=str(root),
             env=env,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=timeout,
         )
         if local_result.returncode != 0 or _has_cqp_runtime_error(local_result):
@@ -299,7 +299,7 @@ def run_perl_cqp_script(
                     cwd=str(root),
                     env=env,
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
                     timeout=timeout,
                 )
         if local_result.returncode == 0 and not _has_cqp_runtime_error(local_result):
@@ -316,7 +316,7 @@ def run_perl_cqp_script(
     docker_result = subprocess.run(
         docker_cmd,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=timeout,
     )
 

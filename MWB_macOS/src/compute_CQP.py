@@ -9,6 +9,7 @@ Modified by JcharlesDS
 
 
 
+from cluster_occurrences import clustered_text_tables
 import formate_patterns
 import tools
 import os
@@ -90,14 +91,6 @@ def _run_specifs_rscript(minsup_percent, execution_time, path_out, file_out, seu
 
 def _uses_internal_clustering(modif):
     return "internal_clustering_" in (modif or "")
-
-
-def _with_fus_suffix(path):
-    if path.endswith("_FUS.tsv"):
-        return path
-    if path.endswith(".tsv"):
-        return path[:-4] + "_FUS.tsv"
-    return path + "_FUS"
 
 
 def _build_specifs_output_dir(patterns_results_dir, path_out):
@@ -309,39 +302,6 @@ def _write_specif_subset(full_path, subset_path, keep_rows):
         for row in keep_rows:
             handle.write(lines[row])
 
-def fusion_internal_clusters(df, lexic_int_str, args, clustering_results_dir="./Clustering_results"):
-    # Charger les fichiers de clustering depuis le bon répertoire
-    internal_clusters = tools.load_pickles(f"{clustering_results_dir}/Clusters/{args}_clustering_3.pk")
-    medoids_clusters = tools.load_pickles(f"{clustering_results_dir}/Medoids/{args}_medoids_3.pk")
-    
-    internal_clusters_str = {}
-    for cluster_id, motifs in internal_clusters.items():
-        internal_clusters_str[cluster_id]=[formate_patterns.from_int_to_str(motif, lexic_int_str) for motif in motifs]
-
-    medoids_clusters_str = {k : formate_patterns.from_int_to_str(valeur[0], lexic_int_str) for k, valeur in medoids_clusters.items() if valeur and len(valeur) > 0}
-    
-    dfs_fusionnes = []
-    
-    for cluster_id, lignes_a_fusionner in internal_clusters_str.items():
-        if cluster_id not in medoids_clusters_str:
-            print(f"⚠ Cluster {cluster_id} n'a pas de médoïde valide, ignoré")
-            continue
-            
-        df_cluster = df.loc[lignes_a_fusionner]
-        df_somme = df_cluster.sum(numeric_only=True).to_frame().T
-        medoid_index = medoids_clusters_str[cluster_id]
-        df_medoid = df.loc[[medoid_index]]
-
-        for col in df_somme.columns:
-            values = df_somme[col].values
-            if len(values) > 0:
-                df_medoid[col] = values[0]
-            
-        dfs_fusionnes.append(df_medoid)
-
-    df_result = pd.concat(dfs_fusionnes)
-    return df_result
-
 def get_already_computed_df_id(forme, minsup_percent,gap_min, gap_max, nb_itemset_min, path_id, path_out,modif, want_raw=False):
     print("re-using computing data from 'id' metadata instanciation of script")
     if forme=="motifs":
@@ -402,45 +362,43 @@ def main(types_textes, minsup_percent,gap_min, gap_max, nb_itemset_min, specifs,
         if not os.path.exists(path_out):
             os.mkdir(path_out)
             
-        if metadata!="id":## cas de annee, genre, etc.##
-            print(metadata)
-            path_id = f"{patterns_results_dir}/R/id/{modif}motifs/itemset_min{nb_itemset_min}/gap_min{gap_min}_gap_max{gap_max}/minsup{str(minsup_percent)}/"
-            if os.path.exists(path_id):
+        partition = metadata
+        if internal_clustering:
+            relative_dir = os.path.join(f"{modif}motifs", f"itemset_min{nb_itemset_min}",
+                                        f"gap_min{gap_min}_gap_max{gap_max}", f"minsup{minsup_percent}")
+            id_base = path_out if metadata == "id" else os.path.join(patterns_results_dir, "R", "id", relative_dir)
+            id_dir = os.path.join(id_base, f"{total_motifs}motifs")
+            df_raw, df_k, raw_file, fused_file = clustered_text_tables(
+                liste_motifs_clos_corpus, lexic_int_str, args, clustering_results_dir,
+                id_dir, execution_time, registry_path,
+            )
+            path_out = os.path.join(path_out, f"{total_motifs}motifs", "")
+            os.makedirs(path_out, exist_ok=True)
+            file_out_motifs = os.path.join(path_out, fused_file.name)
+            file_total = os.path.join(path_out, raw_file.name.replace("motifsTexte_", "motifsTexteOrdered_", 1))
+            if metadata != "id":
+                df_raw = textes2metadata(df_raw, df_metadata, partition).T
+                df_k = textes2metadata(df_k, df_metadata, partition).T
+                df_raw.to_csv(os.path.join(path_out, raw_file.name), sep="\t")
+                df_k.to_csv(file_out_motifs, sep="\t")
+        else:
+            path_id = (f"{patterns_results_dir}/R/id/{modif}motifs/itemset_min{nb_itemset_min}/"
+                       f"gap_min{gap_min}_gap_max{gap_max}/minsup{minsup_percent}/")
+            if metadata != "id" and os.path.isdir(path_id):
                 try:
-                    # Toujours repartir des motifs individuels : les spécificités se calculent avant fusion.
                     file_out_motifs, file_total, path_out, df_raw = get_already_computed_df_id("motifs", minsup_percent,gap_min, gap_max, nb_itemset_min, path_id,path_out,modif, want_raw=True)
-                except (FileNotFoundError, Exception) as e:
-                    print("Aucun fichier Motifs valide trouvé, recalcul nécessaire...")
+                except (OSError, ValueError):
                     df_raw, path_out, total_motifs, file_out_motifs, file_total = compute_freq_TextesMotifs_AFC(liste_motifs_clos_corpus, execution_time, path_out, total_motifs, lexic_int_str, registry_path)
             else:
-                print("computing from scratch")
                 df_raw, path_out, total_motifs, file_out_motifs, file_total = compute_freq_TextesMotifs_AFC(liste_motifs_clos_corpus, execution_time, path_out, total_motifs, lexic_int_str, registry_path)
+            if metadata != "id":
+                df_raw = textes2metadata(df_raw, df_metadata, partition).T
+            df_k = df_raw
+            df_k.to_csv(file_out_motifs, sep="\t")
 
-            # Agrégation par métadonnée (somme par colonne : commute avec la fusion des clusters)
-            df_raw = textes2metadata(df_raw, df_metadata, metadata).T
+        if metadata != "id":
             dictionnaire_t = aggregate_t_by_metadata(dictionnaire_t, df_metadata, metadata)
-            if internal_clustering:
-                df_k = fusion_internal_clusters(df_raw, lexic_int_str, args, clustering_results_dir)
-                file_out_motifs = _with_fus_suffix(file_out_motifs)
-            else:
-                df_k = df_raw
-            df_k.to_csv(file_out_motifs, sep="\t")
-        
-        else:
-            print(metadata)
-            df_raw, path_out, total_motifs, file_out_motifs, file_total = compute_freq_TextesMotifs_AFC(liste_motifs_clos_corpus, execution_time, path_out, total_motifs, lexic_int_str, registry_path)
-                
-            if internal_clustering:
-                # Conserver la matrice non fusionnée : réutilisée par les autres métadonnées et les spécificités
-                df_raw.to_csv(file_out_motifs, sep="\t")
-                df_k = fusion_internal_clusters(df_raw, lexic_int_str, args, clustering_results_dir)
-                file_out_motifs = _with_fus_suffix(file_out_motifs)
-                print(file_out_motifs)
-            else:
-                df_k = df_raw
 
-            df_k.to_csv(file_out_motifs, sep="\t")
-            
         results[f"{metadata}_{modif}motifs_{minsup_percent}_{gap_min}_{gap_max}_{nb_itemset_min}"] = file_out_motifs
 
         

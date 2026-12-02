@@ -14,6 +14,10 @@ def _run_script(script_rel: str, args: list[str], registry_path: str, timeout: i
     return run_perl_cqp_script(script_rel, args, registry_path=registry_path, timeout=timeout)
 
 
+def cqp_occurrences(pattern, registry_path):
+    return _run_script("src/cqp_occurrences.pl", [pattern], registry_path)
+
+
 def cqp_freq_textes(pattern, registry_path=""):
     """
     Interroge CQP pour obtenir les fréquences d'un motif par texte.

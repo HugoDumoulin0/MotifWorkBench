@@ -822,6 +822,14 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
     if not os.path.exists(path_file_closed):
         os.makedirs(path_file_closed, exist_ok=True)
     
+    def pattern_key(nb_itemset_min, minsup_percent, gap_min, gap_max):
+        args = f"{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
+        if user_input_list:
+            args = f"user_input_list_{nom}_{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
+        elif earlySelection:
+            args = f"{seuil_early_selection}early{early_pos4lemma}_specifs{filter_specifs}{partition_cible}_{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
+        return args.replace("|", "-")
+
     for nb_itemset_min in list_itemset_min:
         _check_cancelled()
         for gap_min in list_gap_min:
@@ -830,12 +838,7 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
                 _check_cancelled()
                 for minsup_percent in list_minsup_percent:
                     _check_cancelled()
-                    args = f"{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
-                    if user_input_list:
-                        args = f"user_input_list_{nom}_{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
-                    elif earlySelection:
-                        args = f"{seuil_early_selection}early{early_pos4lemma}_specifs{filter_specifs}{partition_cible}_{nb_itemset_min}_{minsup_percent}_{gap_min}{gap_max}"
-                    args = args.replace("|", "-")
+                    args = pattern_key(nb_itemset_min, minsup_percent, gap_min, gap_max)
                     
                     if os.path.exists(f"{dir_patterns_results}/Closed/{args}_DMT4_merged_files_sorted_closed.txt"):
                         _log(f"\t Le fichier de motifs clos existe déjà pour {args}.", LOG_DEBUG)
@@ -998,6 +1001,7 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
                     _check_cancelled()
                     for minsup_percent in list_minsup_percent:
                         _check_cancelled()
+                        args = pattern_key(nb_itemset_min, minsup_percent, gap_min, gap_max)
                         # Vérifier que le fichier des motifs clos existe et n'est pas vide
                         closed_pattern_file = f"{dir_patterns_results}/Closed/{args}_DMT4_merged_files_sorted_closed.pk"
                         if not os.path.exists(closed_pattern_file):
@@ -1046,7 +1050,8 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
     
     # Rediriger stdout vers le log pour capturer les messages des scripts
     with StdoutLogger(_route_external_log):
-        df_metadata = pd.read_csv(path_metadata, sep="\t", index_col=0)
+        df_metadata = pd.read_csv(path_metadata, sep="\t", dtype=str)
+        df_metadata = df_metadata.set_index(df_metadata.columns[0])
         results = {}
         
         modif = ""
@@ -1079,8 +1084,9 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
                         for minsup_percent in list_minsup_percent:
                             _check_cancelled()
                             _log(f"Minsup: {minsup_percent}%", LOG_DEBUG)
+                            args = pattern_key(nb_itemset_min, minsup_percent, gap_min, gap_max)
                             path_out = f"{path_R}minsup{str(minsup_percent)}/"
-                            force_recalcul = False  # Flag pour forcer le recalcul si fichier corrompu
+                            force_recalcul = internal_clustering  # Vérifier les matrices dédoublonnées au niveau des textes.
                             if os.path.exists(path_out) and not force_recalcul:
                                 for dir in os.listdir(path_out):
                                     _check_cancelled()
@@ -1108,50 +1114,7 @@ def run_analysis(config, progress_callback=None, log_callback=None, paths=None, 
                                                 force_recalcul = True
                                                 break  # Sortir de la boucle pour forcer le recalcul
                                             
-                                            if internal_clustering:
-                                                if "_FUS" in f:
-                                                    fus_path = file_path
-                                                else:
-                                                    df_k = pd.read_csv(file_path, sep="\t", index_col=0)
-                                                    _log(f"   Fusion des clusters internes pour {f}...", LOG_DEBUG)
-                                                    lexic_int_str = formate_patterns.make_dict_int_to_str(
-                                                        f"{dir_lexiques}/dico_str_to_int_all_items.pk"
-                                                    )
-                                                    df_k = compute_CQP.fusion_internal_clusters(df_k, lexic_int_str, args, dir_clustering_results)
-                                                    
-                                                    # Vérifier que la fusion a produit un résultat valide
-                                                    if df_k.empty or len(df_k.columns) == 0:
-                                                        _log(f"La fusion des clusters a échoué (DataFrame vide)", LOG_WARNING)
-                                                        _log(f"   Utilisation du fichier non-FUS à la place", LOG_WARNING)
-                                                        force_recalcul = True
-                                                        break
-                                                    
-                                                    f_fus = compute_CQP.fused_output_path(f)
-                                                    fus_path = path_out + dir + "/" + f_fus
-                                                    df_k.to_csv(fus_path, sep="\t")
-                                                    _log(f"   Fichier FUS généré: {f_fus}", LOG_DEBUG)
-                                                
-                                                # Valider le fichier FUS généré/existant
-                                                try:
-                                                    df_fus_test = pd.read_csv(fus_path, sep="\t", index_col=0, nrows=1)
-                                                    if df_fus_test.empty or len(df_fus_test.columns) == 0:
-                                                        _log(f"Fichier FUS corrompu détecté (vide ou sans colonnes) : {fus_path}", LOG_WARNING)
-                                                        _log(f"   Suppression et recalcul nécessaire...", LOG_WARNING)
-                                                        os.remove(fus_path)
-                                                        force_recalcul = True
-                                                        break  # Forcer le recalcul complet
-                                                except Exception as e:
-                                                    _log(f"Erreur lecture fichier FUS : {fus_path}", LOG_WARNING)
-                                                    _log(f"   {str(e)}", LOG_DEBUG)
-                                                    _log(f"   Suppression et recalcul nécessaire...", LOG_WARNING)
-                                                    if os.path.exists(fus_path):
-                                                        os.remove(fus_path)
-                                                    force_recalcul = True
-                                                    break  # Forcer le recalcul complet
-                                                
-                                                results[f"{metadata}_{modif}motifs_{minsup_percent}_{gap_min}_{gap_max}_{nb_itemset_min}"] = fus_path
-                                            else:
-                                                results[f"{metadata}_{modif}motifs_{minsup_percent}_{gap_min}_{gap_max}_{nb_itemset_min}"] = file_path
+                                            results[f"{metadata}_{modif}motifs_{minsup_percent}_{gap_min}_{gap_max}_{nb_itemset_min}"] = file_path
                                             if specifs:
                                                 specif_file = compute_CQP.latest_specif_file(path_out)
                                                 if specif_file:

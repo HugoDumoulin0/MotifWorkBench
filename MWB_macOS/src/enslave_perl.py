@@ -15,8 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
 
 
-def _run_perl(script_name, *args):
+def _run_perl(script_name, *args, registry_path=None):
     env = os.environ.copy()
+    if registry_path:
+        env["CORPUS_REGISTRY_PATH"] = str(registry_path)
     if not env.get("CORPUS_REGISTRY_PATH"):
         raise RuntimeError("CORPUS_REGISTRY_PATH est requis pour interroger le corpus CWB.")
     cmd = ["perl", str(SRC_DIR / script_name), *args]
@@ -27,6 +29,10 @@ def _run_perl(script_name, *args):
     return result
 
 import json
+
+
+def cqp_occurrences(pattern, registry_path):
+    return _run_perl("cqp_occurrences.pl", pattern, registry_path=registry_path)
 
 
 def cqp_freq_textes(pattern):
