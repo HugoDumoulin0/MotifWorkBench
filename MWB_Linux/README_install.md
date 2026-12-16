@@ -17,3 +17,11 @@
 6. Installer les dépendances (pip install -r "src/requirements.txt") [vous installe obligatoirement Torch CPU]
 7. Lancer dans le terminal (après avoir activé votre environnement virtuel) : `python run_gui.py`
 8. Vous pouvez maintenant utiliser l'outil !
+
+## Mise à niveau
+
+Après remplacement du code, relancer `install_and_run_linux.sh` pour mettre les dépendances à jour. Le lancement conserve l'environnement `.venv`, la détection des outils locaux et les solutions de repli Docker.
+
+Cette version reprend les fonctions macOS : choix ACP/AFC dans Shiny, réutilisation vérifiée des analyses, sélection directe de `metadata.tsv`, navigation dans les résultats précédents et export des archives préparées.
+
+Les anciens profils Linux sont convertis à la lecture. Les anciens résultats restent consultables ; une analyse sans les nouveaux fichiers de cache est recalculée lors de son prochain lancement.

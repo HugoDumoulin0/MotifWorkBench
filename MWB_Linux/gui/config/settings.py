@@ -8,16 +8,17 @@ Les profils sont stockés en JSON dans le dossier profiles/
 
 import json
 from pathlib import Path
+from src.config_compat import normalize_analysis_config
 
 PROFILES_DIR = Path(__file__).parent.parent.parent / "profiles"
 
 # Valeurs par défaut
 DEFAULT_CONFIG = {
     # Annotation
-    "annotator_tool": "spacy",  # spacy ou stanza
     "use_gpu": False,
     "language": "fr",
-    
+    "annotator": "spacy",  # "stanza" | "spacy"
+
     # Early Selection
     "earlySelection": False,
     "seuil_early_selection": 200,
@@ -27,37 +28,38 @@ DEFAULT_CONFIG = {
     "early_pos4lemma": "ADJ|NOUN|VERB",
     "user_input_list": False,
     "liste_earlyselection_lemma": [],
-    
+
     # Clustering
     "internal_clustering": True,
-    
+
     # Paramètres des motifs
     "list_itemset_min": [3],
     "list_gap_min": [0],
     "list_gap_max": [0],
     "list_minsup_percent": [25],
     "threads": 4,
-    
+
     # Attributs linguistiques
     "Form": False,
     "Lemma": True,
     "Pos": True,
     "Dep": True,
     "Feats": False,
-    
-    # Corpus et metadata (sera chargé depuis last_analysis.json)
-    "path_corpus": "",  # Pas de valeur par défaut pour éviter référence à un corpus inexistant
+
+    # Metadata
+    "selected_corpus": "",
+    "input_type": "raw_txt",
+    "input_source_path": "",
+    "path_metadata": "",
+    "metadata_corpus_dir": "",
     "list_metadata": ["id"],
     "specifs": False,
-    "input_type": "raw_txt",
-    "prepared_conllu_dir": "",
-    "prepared_archive_zip": "",
-    
+
     # Comparaison
     "liste_seuils_lemma": [100, 200],
     "downhill_pos4lemma": "ADJ|ADV|NOUN|VERB",
     "liste_seuils_bigrams": [100],
-    
+
     # Mode
     "mode": "",
 }
@@ -80,57 +82,48 @@ def save_profile(name: str, config: dict):
 
 def _migrate_old_paths(config: dict) -> dict:
     """Migre les anciens chemins vers la nouvelle structure Data/Corpus/."""
-    from pathlib import Path
-    
-    # Migration metadata_corpus_dir -> path_corpus
-    if "metadata_corpus_dir" in config:
-        old_path = config["metadata_corpus_dir"]
-        
-        # Tenter de migrer les anciens chemins vers la nouvelle structure
-        if old_path and not Path(old_path).exists():
-            # Ancien chemin invalide : essayer de trouver le corpus dans Data/Corpus/
-            # Ex: "./Data/Textes_raw" → "./Data/Corpus/Textes_raw"
-            folder_name = Path(old_path).name  # "Textes_raw"
-            new_path = f"./Data/Corpus/{folder_name}"
-            
-            if Path(new_path).exists():
-                config["path_corpus"] = new_path
-            else:
-                # Impossible de migrer : laisser vide pour forcer l'utilisateur à choisir
-                config["path_corpus"] = ""
-        else:
-            # Chemin valide : le conserver
-            config["path_corpus"] = old_path
-        
-        del config["metadata_corpus_dir"]
-    
-    # Retirer path_metadata (sera calculé automatiquement depuis path_corpus)
-    if "path_metadata" in config:
-        del config["path_metadata"]
+    # Migration des chemins pour Textes_raw (plusieurs variantes possibles)
+    old_paths = ["./Data/Textes_raw", "Data/Textes_raw", "./Data/Textes_raw/"]
+    if config.get("metadata_corpus_dir") in old_paths:
+        config["metadata_corpus_dir"] = "./Data/Corpus/Textes_raw"
 
-    # Migrer les anciens annotateurs retirés vers spaCy.
-    if config.get("annotator_tool") in {"udpipe", "trankit"}:
-        config["annotator_tool"] = "spacy"
-    
+    # Migration des chemins pour metadata.tsv (plusieurs variantes possibles)
+    old_metadata_paths = ["./Data/metadata.tsv", "Data/metadata.tsv"]
+    if config.get("path_metadata") in old_metadata_paths:
+        config["path_metadata"] = "./Data/Corpus/metadata.tsv"
+
+    # Migration pour déduire un corpus sélectionné depuis les chemins existants.
+    selected_corpus = config.get("selected_corpus", "")
+    if not selected_corpus:
+        corpus_dir = str(config.get("metadata_corpus_dir", "")).replace("\\", "/").rstrip("/")
+        if "/Data/Corpus/" in corpus_dir:
+            maybe_name = corpus_dir.split("/Data/Corpus/")[-1].split("/")[0]
+            if maybe_name and maybe_name != "Textes_raw":
+                config["selected_corpus"] = maybe_name
+
+    # Replier tout annotateur non supporté vers SpaCy.
+    if config.get("annotator") not in {"spacy", "stanza"}:
+        config["annotator"] = "spacy"
+
     return config
 
 def load_profile(name: str) -> dict:
-    """Charge un profil de configuration. 
+    """Charge un profil de configuration.
     Retourne DEFAULT_CONFIG si le profil n'existe pas."""
     path = PROFILES_DIR / f"{name}.json"
     if not path.exists():
         return dict(DEFAULT_CONFIG)
-    
+
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
-    
+
     # Fusionne avec les valeurs par défaut pour garantir toutes les clés
     merged = dict(DEFAULT_CONFIG)
-    merged.update(data)
-    
+    merged.update(normalize_analysis_config(data, PROFILES_DIR.parent))
+
     # Migrer les anciens chemins
     merged = _migrate_old_paths(merged)
-    
+
     return merged
 
 def delete_profile(name: str):

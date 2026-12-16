@@ -8,78 +8,52 @@ from PyQt6.QtWidgets import (
     QScrollArea, QWidget, QListWidget, QListWidgetItem, QMessageBox
 )
 from PyQt6.QtGui import QFont, QBrush, QColor
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 
 from gui.widgets.base_page import BasePage, TEXT_PRIMARY, ACCENT
-from gui.core.run_history import load_run_history, clear_run_history
+from gui.core.analysis_paths import get_analysis_root
+from gui.core.run_history import clear_run_history, load_run_history
 
 class HistoryPage(BasePage):
     """
     Affiche un historique simple basé sur les fichiers générés (logs/résultats),
     triés par date de modification.
     """
-    
+
+    open_analysis_requested = pyqtSignal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._build_ui()
         self._refresh_history()
-    
-    def _format_duration(self, seconds: float) -> str:
-        """Formate la durée en format lisible (heures/minutes/secondes)."""
-        if seconds < 60:
-            return f"{seconds:.1f}s"
-        elif seconds < 3600:
-            minutes = int(seconds // 60)
-            secs = int(seconds % 60)
-            return f"{minutes}min {secs}s"
-        else:
-            hours = int(seconds // 3600)
-            minutes = int((seconds % 3600) // 60)
-            return f"{hours}h {minutes}min"
 
-    def _format_minsup_values(self, values) -> str:
-        if not isinstance(values, list):
-            values = [values]
-
-        formatted_values: list[str] = []
-        for value in values:
-            try:
-                numeric_value = float(value)
-            except (TypeError, ValueError):
-                formatted_values.append(str(value))
-                continue
-
-            formatted_values.append(f"{numeric_value:.1f}")
-
-        return ", ".join(formatted_values) if formatted_values else "[]"
-        
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(scroll.Shape.NoFrame)
         scroll.setStyleSheet("background-color: transparent;")
-        
+
         content = QWidget()
         content.setStyleSheet("background-color: transparent;")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(20)
-        
+
         # Titre
         layout.addWidget(self.make_title(
             "Historique des analyses",
             "Consultez les analyses précédentes et leurs résultats."
         ))
-        
+
         # Actions
         actions_group = self.make_group("Actions")
         actions_layout = QHBoxLayout(actions_group)
         actions_layout.setSpacing(10)
-        
+
         self._refresh_btn = QPushButton("Actualiser")
         self._refresh_btn.setMinimumHeight(38)
         self._refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -100,6 +74,11 @@ class HistoryPage(BasePage):
             }}
         """)
         actions_layout.addWidget(self._refresh_btn)
+        self._open_btn = QPushButton("Ouvrir dans Shiny")
+        self._open_btn.setMinimumHeight(38)
+        self._open_btn.setEnabled(False)
+        self._open_btn.clicked.connect(self._open_selected_analysis)
+        actions_layout.addWidget(self._open_btn)
 
         self._clear_btn = QPushButton("Supprimer l'historique")
         self._clear_btn.setMinimumHeight(38)
@@ -107,43 +86,45 @@ class HistoryPage(BasePage):
         self._clear_btn.clicked.connect(self._clear_history)
         self._clear_btn.setStyleSheet("""
             QPushButton {
-                background-color: #d9534f;
+                background-color: #7f1d1d;
                 color: #ffffff;
                 border: none;
                 border-radius: 6px;
                 padding: 6px 14px;
             }
             QPushButton:hover {
-                background-color: #c9302c;
+                background-color: #991b1b;
             }
             QPushButton:pressed {
-                background-color: #ac2925;
+                background-color: #7a1717;
             }
         """)
         actions_layout.addWidget(self._clear_btn)
         actions_layout.addStretch()
-        
+
         layout.addWidget(actions_group)
-        
+
         # Résumé
         summary_group = self.make_group("Résumé")
         summary_layout = QVBoxLayout(summary_group)
-        
+
         self._summary_label = QLabel("Chargement...")
-        self._summary_label.setFont(QFont("Segoe UI", 10))
+        self._summary_label.setFont(QFont("Segoe UI", 11))
         self._summary_label.setStyleSheet(
             f"color: {TEXT_PRIMARY}; background-color: transparent;"
         )
         summary_layout.addWidget(self._summary_label)
-        
+
         layout.addWidget(summary_group)
-        
+
         # Historique détaillé
         history_group = self.make_group("Dernières activités")
         history_layout = QVBoxLayout(history_group)
-        
+
         self._history_list = QListWidget()
         self._history_list.setMinimumHeight(400)
+        self._history_list.currentItemChanged.connect(self._update_open_button)
+        self._history_list.itemDoubleClicked.connect(lambda _item: self._open_selected_analysis())
         self._history_list.setStyleSheet(f"""
             QListWidget {{
                 background: #ffffff;
@@ -161,13 +142,13 @@ class HistoryPage(BasePage):
             }}
         """)
         history_layout.addWidget(self._history_list)
-        
+
         layout.addWidget(history_group)
         layout.addStretch()
-        
+
         scroll.setWidget(content)
         outer.addWidget(scroll)
-    
+
     def _status_colors(self, status: str) -> tuple[str, str]:
         status = (status or "").lower()
         if status == "success":
@@ -177,9 +158,26 @@ class HistoryPage(BasePage):
         if status == "stopped":
             return "#92400e", "#fef3c7"
         return "#1f2937", "#e5e7eb"
-        
-        
-    def _refresh_history(self):
+
+    def _format_duration(self, seconds: float) -> str:
+        """Formate une durée en secondes vers un format lisible (h:min:s)."""
+        if seconds < 0:
+            return "0s"
+
+        total_secs = int(seconds)
+        hours = total_secs // 3600
+        minutes = (total_secs % 3600) // 60
+        secs = total_secs % 60
+
+        if hours > 0:
+            return f"{hours}h {minutes}min {secs}s"
+        elif minutes > 0:
+            return f"{minutes}min {secs}s"
+        else:
+            return f"{seconds:.1f}s" if seconds < 10 else f"{secs}s"
+
+
+    def _refresh_history(self, _results=None):
         self._history_list.clear()
 
         history = load_run_history()
@@ -203,10 +201,13 @@ class HistoryPage(BasePage):
 
             line = (
                 f"{ts} | {status.upper()} | {self._format_duration(duration)} | "
-                f"{lang} | {gpu} | threads={threads} | minsup={self._format_minsup_values(minsup)}"
+                f"{lang} | {gpu} | threads={threads} | minsup={minsup}"
             )
 
+            if run.get("analysis_group_name") and run.get("config_id"):
+                line += f" | {run['analysis_group_name']}/{run['config_id']}"
             item = QListWidgetItem(line)
+            item.setData(Qt.ItemDataRole.UserRole, run)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
 
             fg, bg = self._status_colors(status)
@@ -220,24 +221,42 @@ class HistoryPage(BasePage):
                 sub = QListWidgetItem(f"    Détails: {details}")
                 sub.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 sub.setForeground(QBrush(QColor("#6b7280")))
-                font = QFont("Segoe UI", 9)
+                font = QFont("Segoe UI", 10)
                 sub.setFont(font)
                 self._history_list.addItem(sub)
 
+    def _selected_analysis_root(self):
+        item = self._history_list.currentItem()
+        run = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(run, dict) or run.get("status") != "success":
+            return None
+        if run.get("analysis_group_name") and run.get("config_id"):
+            return get_analysis_root(run["analysis_group_name"], run["config_id"])
+        return None
+
+    def _update_open_button(self, *_args):
+        root = self._selected_analysis_root()
+        self._open_btn.setEnabled(root is not None and root.is_dir())
+
+    def _open_selected_analysis(self):
+        root = self._selected_analysis_root()
+        if root is not None:
+            self.open_analysis_requested.emit(str(root.resolve()))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_history()
+
     def _clear_history(self):
-        """Supprime l'historique après confirmation."""
-        reply = QMessageBox.question(
+        confirm = QMessageBox.question(
             self,
-            "Confirmer la suppression",
+            "Supprimer l'historique",
             "Voulez-vous vraiment supprimer tout l'historique des analyses ?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if reply != QMessageBox.StandardButton.Yes:
+        if confirm != QMessageBox.StandardButton.Yes:
             return
 
-        try:
-            clear_run_history()
-            self._refresh_history()
-            QMessageBox.information(self, "Succès", "L'historique a été supprimé.")
-        except Exception as e:
-            QMessageBox.warning(self, "Erreur", f"Impossible de supprimer l'historique : {e}")
+        clear_run_history()
+        self._refresh_history()

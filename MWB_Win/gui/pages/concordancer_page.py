@@ -3,395 +3,338 @@ Page Concordancier : Analyse et visualisation des concordances.
 @jcharlesDS (2026)
 """
 
-from pathlib import Path
+import csv
 import json
-import pandas as pd
+from datetime import datetime
+from pathlib import Path
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QWidget, QLineEdit, QTableWidget, QComboBox,
+    QScrollArea, QWidget, QLineEdit, QTableWidget,
     QTableWidgetItem, QRadioButton, QButtonGroup, QHeaderView,
-    QSizePolicy, QListWidget, QListWidgetItem
+    QComboBox, QFileDialog, QMessageBox, QGroupBox, QDialog, QListWidget, QListWidgetItem
 )
 from PyQt6.QtGui import QFont
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 
-from gui.widgets.base_page import BasePage, TEXT_PRIMARY, TEXT_SECONDARY, ACCENT
-from gui.core.analysis_paths import get_analyses_root
+try:
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from matplotlib.figure import Figure
+    MATPLOTLIB_AVAILABLE = True
+except ImportError:
+    MATPLOTLIB_AVAILABLE = False
+
+from gui.widgets.base_page import BasePage, TEXT_PRIMARY, ACCENT
+from gui.core.app_settings import load_app_settings, save_app_settings
+from gui.core.closed_patterns import load_closed_patterns_from_last_analysis
+from gui.core.analysis_paths import resolve_analysis_artifact
 
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-from src.concordancer import (
-    search_concordances, format_concordances_for_display, enrich_concordances_with_metadata, get_metadata_columns
-)
-from src import formate_patterns, tools
+from src.concordancer import search_concordances, search_concordances_cqp_pattern, format_concordances_for_display
+
+
+class DistributionDialog(QDialog):
+    """Dialogue pour afficher le graphique de distribution."""
+
+    def __init__(self, column_name: str, counts: dict, project_root: Path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Distribution par {column_name}")
+        self._column_name = column_name
+        self._counts = counts
+        self._project_root = project_root
+
+        # Ajuster la taille de la fenêtre en fonction du nombre d'éléments
+        num_items = len(counts)
+        if num_items > 15:
+            self.setMinimumSize(1000, 700)
+        else:
+            self.setMinimumSize(900, 600)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(16)
+
+        # Titre
+        title = QLabel(f"Distribution des concordances par {column_name}")
+        title.setFont(QFont("Segoe UI", 15, QFont.Weight.Bold))
+        title.setStyleSheet(f"color: {TEXT_PRIMARY};")
+        layout.addWidget(title)
+
+        # Canvas matplotlib
+        if MATPLOTLIB_AVAILABLE:
+            # Ajuster la taille de la figure en fonction du nombre d'éléments
+            if num_items > 15:
+                fig_height = max(12, num_items * 0.5)  # Plus d'espace par élément
+                self._figure = Figure(figsize=(10, fig_height))
+            else:
+                self._figure = Figure(figsize=(10, 6))
+
+            self._canvas = FigureCanvasQTAgg(self._figure)
+
+            if num_items > 15:
+                # Canvas avec sa vraie taille, dans un QScrollArea
+                self._canvas.setMinimumHeight(int(fig_height * 80))
+
+                # Créer un container pour le canvas
+                canvas_container = QWidget()
+                canvas_layout = QVBoxLayout(canvas_container)
+                canvas_layout.setContentsMargins(0, 0, 0, 0)
+                canvas_layout.addWidget(self._canvas)
+
+                # Créer le QScrollArea
+                scroll_area = QScrollArea()
+                scroll_area.setWidget(canvas_container)
+                scroll_area.setWidgetResizable(True)
+                scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+                scroll_area.setMinimumHeight(500)
+                scroll_area.setMaximumHeight(600)
+
+                layout.addWidget(scroll_area)
+            else:
+                self._canvas.setMinimumHeight(450)
+                layout.addWidget(self._canvas)
+
+            self._plot_data()
+        else:
+            error_label = QLabel("matplotlib n'est pas disponible.")
+            error_label.setStyleSheet(f"color: {TEXT_PRIMARY}; font-style: italic;")
+            layout.addWidget(error_label)
+
+        # Bouton d'enregistrement
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+
+        btn_save = QPushButton("Enregistrer le graphique")
+        btn_save.setMinimumHeight(38)
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {ACCENT};
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 8px 20px;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: #4a4a6a;
+            }}
+            QPushButton:pressed {{
+                background-color: #2a2a4a;
+            }}
+        """)
+        btn_save.clicked.connect(self._save_graph)
+        btn_layout.addWidget(btn_save)
+
+        layout.addLayout(btn_layout)
+
+    def _plot_data(self):
+        """Génère le graphique de distribution avec adaptation dynamique."""
+        labels = sorted(self._counts.keys())
+        values = [self._counts[label] for label in labels]
+        num_items = len(labels)
+
+        ax = self._figure.add_subplot(111)
+
+        # Utiliser un graphique horizontal si trop d'éléments
+        if num_items > 15:
+            ax.barh(labels, values, color='#3a3a5a')
+            ax.set_ylabel(self._column_name, fontsize=12)
+            ax.set_xlabel("Occurrences", fontsize=12)
+            ax.set_title(f"Distribution par {self._column_name}", fontsize=14, fontweight='bold', pad=15)
+            # Ajuster la taille des labels pour la lisibilité
+            ax.tick_params(axis='y', labelsize=9 if num_items > 30 else 10)
+        else:
+            ax.bar(labels, values, color='#3a3a5a')
+            ax.set_xlabel(self._column_name, fontsize=12)
+            ax.set_ylabel("Occurrences", fontsize=12)
+            ax.set_title(f"Distribution par {self._column_name}", fontsize=14, fontweight='bold', pad=15)
+            # Rotation et alignement des labels pour éviter le chevauchement
+            ax.tick_params(axis='x', rotation=45, labelsize=10)
+            for label in ax.get_xticklabels():
+                label.set_ha('right')
+
+        self._figure.tight_layout()
+        self._canvas.draw()
+
+    def _save_graph(self):
+        """Enregistre le graphique."""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_path = self._project_root / "logs" / f"distribution_{self._column_name}_{timestamp}.png"
+
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Enregistrer le graphique",
+            str(default_path),
+            "PNG (*.png)",
+        )
+        if selected:
+            self._figure.savefig(selected, dpi=150, bbox_inches='tight')
+            QMessageBox.information(self, "Enregistrer", f"Graphique enregistré:\n{selected}")
 
 class ConcordancerPage(BasePage):
     """Recherche un terme dans le corpus CWB et affiche les concordances."""
-    
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._project_root = Path(__file__).resolve().parents[2]
-        self._load_registry_path()
-        self._load_preferences()
-        self._closed_motifs = []
-        self._last_search_label = ""
-        self._last_search_type = ""
-        self._metadata_columns = []
-        self._enriched_data = []
+        self._registry_path = self._guess_registry_path()
+        self._metadata_headers = []
+        self._metadata_map = {}
+        self._raw_results = []
+        self._displayed_results = []
+        self._metadata_path_value = self._guess_metadata_path()
+        self._closed_pattern_entries = []
+
+        # Timer pour débouncer les filtres/tri (évite les appels répétés)
+        self._filter_timer = QTimer()
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(150)  # 150ms de délai
+        self._filter_timer.timeout.connect(self._apply_filters_sort_now)
+
         self._build_ui()
+        self._load_metadata(show_message=False)
 
-    def _load_preferences(self):
-        """Charge les préférences utiles au concordancier."""
-        self._closed_motif_display_mode = "matched_words"
-        settings_file = self._project_root / "app_settings.json"
-        if not settings_file.exists():
+    def _closed_pattern_display_mode(self) -> str:
+        if hasattr(self, "_display_mode_combo") and self._display_mode_combo is not None:
+            data = self._display_mode_combo.currentData()
+            if data:
+                return str(data)
+        settings = load_app_settings(self._project_root)
+        return settings.get("closed_pattern_display_mode", "motif")
+
+    def _closed_pattern_display_label(self, mode: str | None = None) -> str:
+        mode = mode or self._closed_pattern_display_mode()
+        return "Motifs" if mode == "motif" else "Mots correspondants"
+
+    def _update_closed_pattern_display_hint(self) -> None:
+        if not hasattr(self, "_display_mode_hint"):
             return
-
-        try:
-            with open(settings_file, "r", encoding="utf-8") as handle:
-                settings = json.load(handle)
-            self._closed_motif_display_mode = settings.get(
-                "closed_motif_concordance_display",
-                "matched_words",
-            )
-        except Exception:
-            self._closed_motif_display_mode = "matched_words"
-
-    def _save_closed_motif_display_preference(self):
-        """Persiste le mode d'affichage des motifs dans les paramètres de l'application."""
-        settings_file = self._project_root / "app_settings.json"
-        settings = {}
-
-        if settings_file.exists():
-            try:
-                with open(settings_file, "r", encoding="utf-8") as handle:
-                    settings = json.load(handle)
-            except Exception:
-                settings = {}
-
-        settings["closed_motif_concordance_display"] = self._closed_motif_display_mode
-
-        try:
-            with open(settings_file, "w", encoding="utf-8") as handle:
-                json.dump(settings, handle, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-    
-    def _load_registry_path(self):
-        """Charge le chemin du registry CWB depuis la dernière analyse."""
-        last_analysis_file = self._project_root / "logs" / "last_analysis.json"
-        
-        if last_analysis_file.exists():
-            try:
-                with open(last_analysis_file, 'r', encoding='utf-8') as f:
-                    info = json.load(f)
-                    self._registry_path = info.get("cwb_registry")
-                    if self._registry_path and Path(self._registry_path).exists():
-                        return
-            except Exception:
-                pass
-
-        latest_registry = self._find_latest_analysis_registry()
-        if latest_registry is not None:
-            self._registry_path = str(latest_registry)
-            return
-
-        self._registry_path = ""
-
-    def _load_closed_motifs(self):
-        """Charge les motifs affichables du dernier jeu de résultats pour usage dans le concordancier."""
-        self._closed_motifs = []
-        if self._load_closed_motifs_from_results_manifest():
-            return
-
-        self._load_closed_motifs_from_closed_patterns()
-
-    def _load_closed_motifs_from_results_manifest(self) -> bool:
-        """Charge les motifs depuis les mêmes tableaux TSV que ceux envoyés à Shiny."""
-        results_file = self._project_root / "logs" / "last_results_for_shiny.json"
-        if not results_file.exists():
-            return False
-
-        try:
-            with open(results_file, "r", encoding="utf-8") as handle:
-                results = json.load(handle)
-        except Exception:
-            return False
-
-        result_files: list[tuple[str, Path]] = []
-        for key, raw_path in results.items():
-            try:
-                result_path = Path(raw_path)
-            except TypeError:
-                continue
-            if not result_path.exists():
-                continue
-            if "motifsTexte" not in result_path.name:
-                continue
-            result_files.append((str(key), result_path))
-
-        if not result_files:
-            return False
-
-        seen_patterns: set[str] = set()
-        loaded_motifs: list[dict[str, str]] = []
-
-        def build_entry(result_key: str, row_label: str) -> tuple[str, str] | None:
-            label = row_label.strip()
-            if not label:
-                return None
-
-            key_lower = result_key.lower()
-            if "motif" in key_lower:
-                return label, str(tools.read_req_CQP(label))
-
-            return None
-
-        for result_key, result_file in sorted(result_files, key=lambda item: item[1].stat().st_mtime, reverse=True):
-            try:
-                df = pd.read_csv(result_file, sep="\t", index_col=0)
-            except Exception:
-                continue
-
-            for raw_item in df.index.tolist():
-                entry = build_entry(result_key, str(raw_item))
-                if entry is None:
-                    continue
-                label, cqp_pattern = entry
-                if cqp_pattern in seen_patterns:
-                    continue
-                seen_patterns.add(cqp_pattern)
-                loaded_motifs.append({
-                    "label": label,
-                    "pattern": cqp_pattern,
-                })
-
-        if not loaded_motifs:
-            return False
-
-        self._closed_motifs = loaded_motifs
-        return True
-
-    def _load_closed_motifs_from_closed_patterns(self):
-        """Fallback : charge les motifs clos bruts depuis le dernier fichier `.pk`."""
-        last_analysis_file = self._project_root / "logs" / "last_analysis.json"
-        if not last_analysis_file.exists():
-            return
-
-        try:
-            with open(last_analysis_file, "r", encoding="utf-8") as handle:
-                info = json.load(handle)
-        except Exception:
-            return
-
-        patterns_results = info.get("patterns_results")
-        if not patterns_results:
-            return
-
-        patterns_root = Path(patterns_results)
-        closed_dir = patterns_root / "Closed"
-        analysis_root = patterns_root.parent
-        lexicon_path = analysis_root / "Lexiques" / "dico_str_to_int_all_items.pk"
-
-        if not closed_dir.exists() or not lexicon_path.exists():
-            return
-
-        closed_files = sorted(closed_dir.glob("*_sorted_closed.pk"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not closed_files:
-            return
-
-        try:
-            lexic_int_str = formate_patterns.make_dict_int_to_str(str(lexicon_path))
-            motifs = tools.from_pk_corpus_to_list(str(closed_files[0]))
-            for motif in motifs:
-                motif_str = formate_patterns.from_int_to_str(motif, lexic_int_str)
-                cqp_pattern = str(tools.read_req_CQP(motif_str))
-                self._closed_motifs.append({
-                    "label": cqp_pattern,
-                    "pattern": cqp_pattern,
-                })
-        except Exception:
-            self._closed_motifs = []
-
-    def _find_latest_analysis_registry(self):
-        """Retourne le registry de l'analyse la plus récente disposant d'un corpus CWB."""
-        analyses_root = get_analyses_root()
-        if not analyses_root.exists():
-            return None
-
-        candidate_registries = []
-        for registry_path in analyses_root.glob("*/*/cwb-corpus/registry"):
-            merged_file = registry_path / "merged"
-            if merged_file.exists():
-                try:
-                    candidate_registries.append((merged_file.stat().st_mtime, registry_path))
-                except OSError:
-                    continue
-
-        if not candidate_registries:
-            return None
-
-        candidate_registries.sort(key=lambda item: item[0], reverse=True)
-        return candidate_registries[0][1]
-    
-    def showEvent(self, event):
-        """Recharge le registry_path à chaque affichage de la page."""
-        super().showEvent(event)
-        self.reload_latest_analysis()
-
-    def reload_latest_analysis(self):
-        """Recharge le concordancier à partir de l'analyse la plus récente."""
-        self._load_registry_path()
-        self._load_preferences()
-        self._load_closed_motifs()
-        self._refresh_closed_motifs_combo()
-        self._refresh_registry_label()
-        self._refresh_closed_motif_display_label()
-
-        if hasattr(self, "_stats_label") and self._stats_label is not None:
-            if self._registry_path and Path(self._registry_path).exists():
-                self._stats_label.setText(
-                    "Concordancier mis à jour avec la dernière analyse terminée."
-                )
-            else:
-                self._stats_label.setText(
-                    "Aucune analyse récente exploitable détectée pour le concordancier."
-                )
-
-    def _refresh_registry_label(self):
-        """Met à jour le libellé visible du registry CWB utilisé."""
-        registry_path = Path(self._registry_path) if self._registry_path else None
-        if registry_path and registry_path.exists():
-            status = "actif"
-            color = "#047857"
-        else:
-            status = "introuvable"
-            color = "#b45309"
-
-        path_text = self._registry_path if self._registry_path else "(non défini)"
-        self._registry_label.setText(
-            f"Registry CWB utilisé : {path_text} ({status})"
-        )
-        self._registry_label.setStyleSheet(
-            f"color: {color}; background-color: transparent; font-size: 9pt;"
+        label = self._closed_pattern_display_label()
+        self._display_mode_hint.setText(
+            f"Affichage utilisé pour les motifs enregistrés : {label}."
         )
 
-    def _refresh_closed_motif_display_label(self):
-        """Met à jour le libellé du mode d'affichage des motifs."""
-        if self._closed_motif_display_mode == "motif":
-            label_text = "Affichage des motifs : motif"
-        else:
-            label_text = "Affichage des motifs : mots trouvés"
-
-        self._closed_motif_display_label.setText(label_text)
-        self._closed_motif_display_label.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; background-color: transparent; font-size: 9pt; font-style: italic;"
-        )
-
-        if hasattr(self, "_closed_motif_display_combo"):
-            combo_index = self._closed_motif_display_combo.findData(self._closed_motif_display_mode)
-            if combo_index >= 0 and combo_index != self._closed_motif_display_combo.currentIndex():
-                self._closed_motif_display_combo.blockSignals(True)
-                self._closed_motif_display_combo.setCurrentIndex(combo_index)
-                self._closed_motif_display_combo.blockSignals(False)
-
-    def _on_closed_motif_display_changed(self):
-        """Met à jour le mode d'affichage des motifs depuis le sélecteur local."""
-        if not hasattr(self, "_closed_motif_display_combo"):
+    def _persist_closed_pattern_display_mode(self, mode: str) -> None:
+        settings = load_app_settings(self._project_root)
+        if settings.get("closed_pattern_display_mode") == mode:
             return
+        settings["closed_pattern_display_mode"] = mode
+        save_app_settings(self._project_root, settings)
 
-        selected_mode = self._closed_motif_display_combo.currentData()
-        if not selected_mode:
-            return
+    def _on_closed_pattern_display_mode_changed(self) -> None:
+        mode = self._closed_pattern_display_mode()
+        self._persist_closed_pattern_display_mode(mode)
+        self._update_closed_pattern_display_hint()
 
-        self._closed_motif_display_mode = selected_mode
-        self._save_closed_motif_display_preference()
-        self._refresh_closed_motif_display_label()
-    
+        if self._search_mode.currentText() == "Motifs enregistrés" and self._pattern_list.currentItem() is not None:
+            self._run_search()
+
     # --- Construction UI ---
-    
+
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(scroll.Shape.NoFrame)
         scroll.setStyleSheet("background-color: transparent;")
-        
+
         content = QWidget()
         content.setStyleSheet("background-color: transparent;")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(20)
-        
+
         # Titre
         layout.addWidget(self.make_title(
             "Concordancier",
             "Recherchez un terme et explorez ses occurrences dans les textes."
         ))
-        
+
         # Paramètres de recherche
         search_group = self.make_group("Recherche")
         search_layout = QVBoxLayout(search_group)
         search_layout.setSpacing(12)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(12)
+        self._registry_status_label = QLabel()
+        self._registry_status_label.setWordWrap(True)
+        self._registry_status_label.setStyleSheet(
+            "color: #4b5563; background-color: transparent; font-size: 12px;"
+        )
+        search_layout.addWidget(self._registry_status_label)
+        self._refresh_registry_status()
+
+        row0 = QHBoxLayout()
+        row0.setSpacing(8)
 
         mode_label = QLabel("Mode :")
         mode_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        mode_label.setFont(QFont("Segoe UI", 10))
-        mode_row.addWidget(mode_label)
+        mode_label.setFont(QFont("Segoe UI", 11))
+        row0.addWidget(mode_label)
 
-        self._mode_group = QButtonGroup()
-
-        self._radio_free_mode = QRadioButton("Recherche libre")
-        self._radio_free_mode.setChecked(True)
-        self._radio_free_mode.toggled.connect(self._update_search_mode_ui)
-        self._radio_free_mode.setStyleSheet(f"""
-            QRadioButton {{
-                color: {TEXT_PRIMARY};
-                background-color: transparent;
-                spacing: 5px;
-            }}
-            QRadioButton::indicator {{
-                width: 16px;
-                height: 16px;
-                border: 2px solid #9ca3af;
-                border-radius: 9px;
+        self._search_mode = QComboBox()
+        self._search_mode.addItems(["Recherche libre", "Motifs enregistrés", "CQP"])
+        self._search_mode.currentTextChanged.connect(self._on_search_mode_changed)
+        self._search_mode.setStyleSheet("""
+            QComboBox {
                 background-color: #ffffff;
-            }}
-            QRadioButton::indicator:checked {{
-                background-color: {ACCENT};
-                border-color: {ACCENT};
-            }}
+                color: #1f2937;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 6px 10px;
+                min-height: 28px;
+            }
         """)
-        self._mode_group.addButton(self._radio_free_mode, 0)
-        mode_row.addWidget(self._radio_free_mode)
+        row0.addWidget(self._search_mode, 1)
+        row0.addStretch()
+        search_layout.addLayout(row0)
 
-        self._radio_closed_mode = QRadioButton("Motifs enregistrés")
-        self._radio_closed_mode.toggled.connect(self._update_search_mode_ui)
-        self._radio_closed_mode.setStyleSheet(self._radio_free_mode.styleSheet())
-        self._mode_group.addButton(self._radio_closed_mode, 1)
-        mode_row.addWidget(self._radio_closed_mode)
+        row0b = QHBoxLayout()
+        row0b.setSpacing(8)
 
-        self._radio_cqp_mode = QRadioButton("CQP")
-        self._radio_cqp_mode.toggled.connect(self._update_search_mode_ui)
-        self._radio_cqp_mode.setStyleSheet(self._radio_free_mode.styleSheet())
-        self._mode_group.addButton(self._radio_cqp_mode, 2)
-        mode_row.addWidget(self._radio_cqp_mode)
-        mode_row.addStretch()
-        search_layout.addLayout(mode_row)
+        display_label = QLabel("Affichage :")
+        display_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
+        display_label.setFont(QFont("Segoe UI", 11))
+        row0b.addWidget(display_label)
+
+        self._display_mode_combo = QComboBox()
+        self._display_mode_combo.addItem("Motifs", "motif")
+        self._display_mode_combo.addItem("Mots correspondants", "words")
+        current_mode = self._closed_pattern_display_mode()
+        index = self._display_mode_combo.findData(current_mode)
+        self._display_mode_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._display_mode_combo.currentIndexChanged.connect(self._on_closed_pattern_display_mode_changed)
+        self._display_mode_combo.setStyleSheet("""
+            QComboBox {
+                background-color: #ffffff;
+                color: #1f2937;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 6px 10px;
+                min-height: 28px;
+            }
+        """)
+        row0b.addWidget(self._display_mode_combo)
+        row0b.addStretch()
+        search_layout.addLayout(row0b)
+
+        self._display_mode_hint = QLabel()
+        self._display_mode_hint.setWordWrap(True)
+        self._display_mode_hint.setStyleSheet(
+            "color: #6b7280; background-color: transparent; font-size: 12px; font-style: italic;"
+        )
+        search_layout.addWidget(self._display_mode_hint)
+        self._update_closed_pattern_display_hint()
 
         # Ligne 1: Champ de recherche + Bouton
-        self._free_search_row = QWidget()
-        row1 = QHBoxLayout(self._free_search_row)
-        row1.setContentsMargins(0, 0, 0, 0)
+        row1 = QHBoxLayout()
         row1.setSpacing(8)
-        
+
         self._query_input = QLineEdit()
         self._query_input.setPlaceholderText("Entrez un terme à rechercher...")
         self._query_input.setStyleSheet("""
@@ -405,7 +348,7 @@ class ConcordancerPage(BasePage):
         """)
         self._query_input.returnPressed.connect(self._run_search)
         row1.addWidget(self._query_input, 4)
-        
+
         self._search_btn = QPushButton("Rechercher")
         self._search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._search_btn.setMinimumHeight(38)
@@ -426,31 +369,71 @@ class ConcordancerPage(BasePage):
             }}
         """)
         row1.addWidget(self._search_btn, 1)
-        search_layout.addWidget(self._free_search_row)
+        search_layout.addLayout(row1)
 
-        self._cqp_hint_label = QLabel(
-            "Entrez directement un motif CQP valide, sans le nom du corpus ni des commandes comme "
-            "MERGED;, show, cat ou exit;."
-        )
-        self._cqp_hint_label.setWordWrap(True)
-        self._cqp_hint_label.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; background-color: transparent; font-size: 9pt; font-style: italic;"
-        )
-        search_layout.addWidget(self._cqp_hint_label)
-        
+        self._pattern_panel = QWidget()
+        pattern_layout = QVBoxLayout(self._pattern_panel)
+        pattern_layout.setContentsMargins(0, 0, 0, 0)
+        pattern_layout.setSpacing(8)
+
+        self._pattern_filter_input = QLineEdit()
+        self._pattern_filter_input.setPlaceholderText("Filtrer les motifs...")
+        self._pattern_filter_input.textChanged.connect(self._filter_closed_patterns)
+        self._pattern_filter_input.setStyleSheet("""
+            QLineEdit {
+                background-color: #ffffff;
+                color: #1f2937;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 8px 10px;
+            }
+        """)
+        pattern_layout.addWidget(self._pattern_filter_input)
+
+        pattern_hint = QLabel("Double-cliquez sur un motif pour afficher ses concordances en contexte.")
+        pattern_hint.setWordWrap(True)
+        pattern_hint.setStyleSheet("color: #6b7280; background-color: transparent; font-style: italic;")
+        pattern_layout.addWidget(pattern_hint)
+
+        self._pattern_list = QListWidget()
+        self._pattern_list.setMinimumHeight(140)
+        self._pattern_list.itemDoubleClicked.connect(lambda _: self._run_search())
+        self._pattern_list.setStyleSheet("""
+            QListWidget {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QListWidget::item {
+                padding: 6px;
+            }
+            QListWidget::item:selected {
+                background-color: #dbeafe;
+                color: #1e3a8a;
+            }
+        """)
+        pattern_layout.addWidget(self._pattern_list)
+
+        self._pattern_info_label = QLabel("Aucun motif chargé.")
+        self._pattern_info_label.setWordWrap(True)
+        self._pattern_info_label.setStyleSheet("color: #4b5563; background-color: transparent; font-size: 12px;")
+        pattern_layout.addWidget(self._pattern_info_label)
+
+        search_layout.addWidget(self._pattern_panel)
+
         # Ligne 2: Boutons radio pour le type de recherche
-        self._free_search_type_row = QWidget()
-        row2 = QHBoxLayout(self._free_search_type_row)
-        row2.setContentsMargins(0, 0, 0, 0)
+        row2 = QHBoxLayout()
         row2.setSpacing(12)
-        
+
         type_label = QLabel("Type de recherche:")
         type_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        type_label.setFont(QFont("Segoe UI", 10))
+        type_label.setFont(QFont("Segoe UI", 11))
         row2.addWidget(type_label)
-        
+
         self._search_type_group = QButtonGroup()
-        
+
         self._radio_word = QRadioButton("Mot")
         self._radio_word.setChecked(True)
         self._radio_word.setStyleSheet(f"""
@@ -476,7 +459,7 @@ class ConcordancerPage(BasePage):
         """)
         self._search_type_group.addButton(self._radio_word, 0)
         row2.addWidget(self._radio_word)
-        
+
         self._radio_lemma = QRadioButton("Lemme")
         self._radio_lemma.setStyleSheet(f"""
             QRadioButton {{
@@ -501,7 +484,7 @@ class ConcordancerPage(BasePage):
         """)
         self._search_type_group.addButton(self._radio_lemma, 1)
         row2.addWidget(self._radio_lemma)
-        
+
         self._radio_pos = QRadioButton("Catégorie (POS)")
         self._radio_pos.setStyleSheet(f"""
             QRadioButton {{
@@ -526,270 +509,146 @@ class ConcordancerPage(BasePage):
         """)
         self._search_type_group.addButton(self._radio_pos, 2)
         row2.addWidget(self._radio_pos)
-        
+
         row2.addStretch()
-        search_layout.addWidget(self._free_search_type_row)
+        search_layout.addLayout(row2)
 
-        self._closed_motif_row = QWidget()
-        row_motif = QHBoxLayout(self._closed_motif_row)
-        row_motif.setContentsMargins(0, 0, 0, 0)
-        row_motif.setSpacing(8)
-
-        motif_label = QLabel("Motif :")
-        motif_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        motif_label.setFont(QFont("Segoe UI", 10))
-        row_motif.addWidget(motif_label)
-
-        self._closed_motif_list = QListWidget()
-        self._closed_motif_list.setMinimumWidth(420)
-        self._closed_motif_list.setMinimumHeight(120)
-        self._closed_motif_list.setMaximumHeight(140)
-        self._closed_motif_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._closed_motif_list.setWordWrap(False)
-        self._closed_motif_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._closed_motif_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self._closed_motif_list.setStyleSheet("""
-            QListWidget {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QListWidget::item {
-                padding: 4px 8px;
-            }
-            QListWidget::item:selected {
-                background-color: #dbeafe;
-                color: #1e3a8a;
-            }
-        """)
-        self._closed_motif_list.itemDoubleClicked.connect(lambda _item: self._run_closed_motif_search())
-        row_motif.addWidget(self._closed_motif_list, 1)
-
-        self._search_motif_btn = QPushButton("Chercher le motif")
-        self._search_motif_btn.setMinimumHeight(34)
-        self._search_motif_btn.setMaximumHeight(34)
-        self._search_motif_btn.clicked.connect(self._run_closed_motif_search)
-        self._search_motif_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {ACCENT};
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 4px 12px;
-            }}
-            QPushButton:hover {{
-                background-color: #4a4a6a;
-            }}
-            QPushButton:disabled {{
-                background-color: #d1d5db;
-                color: #9ca3af;
-            }}
-        """)
-        row_motif.addWidget(self._search_motif_btn)
-        search_layout.addWidget(self._closed_motif_row)
-        self._refresh_closed_motifs_combo()
-        self._update_search_mode_ui()
-
-        closed_motif_display_row = QHBoxLayout()
-        closed_motif_display_row.setSpacing(8)
-
-        closed_motif_display_title = QLabel("Affichage des motifs :")
-        closed_motif_display_title.setStyleSheet(
-            f"color: {TEXT_PRIMARY}; background-color: transparent;"
-        )
-        closed_motif_display_title.setFont(QFont("Segoe UI", 10))
-        closed_motif_display_row.addWidget(closed_motif_display_title)
-
-        self._closed_motif_display_combo = QComboBox()
-        self._closed_motif_display_combo.addItem("Mots trouvés", "matched_words")
-        self._closed_motif_display_combo.addItem("Motif", "motif")
-        display_index = self._closed_motif_display_combo.findData(self._closed_motif_display_mode)
-        if display_index >= 0:
-            self._closed_motif_display_combo.setCurrentIndex(display_index)
-        self._closed_motif_display_combo.setMinimumWidth(220)
-        self._closed_motif_display_combo.currentIndexChanged.connect(
-            self._on_closed_motif_display_changed
-        )
-        closed_motif_display_row.addWidget(self._closed_motif_display_combo)
-        closed_motif_display_row.addStretch()
-        search_layout.addLayout(closed_motif_display_row)
-
-        self._closed_motif_display_label = QLabel()
-        self._closed_motif_display_label.setWordWrap(True)
-        search_layout.addWidget(self._closed_motif_display_label)
-        self._refresh_closed_motif_display_label()
-        
-        # ÉTAPE 4 : Nouvelle interface de filtrage avec colonnes/valeurs
-        row3 = QHBoxLayout()
-        row3.setSpacing(12)
-        
-        filter_label = QLabel("Filtrer par:")
-        filter_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        filter_label.setFont(QFont("Segoe UI", 10))
-        row3.addWidget(filter_label)
-        
-        # Dropdown : Sélection de la colonne de métadonnées
-        self._filter_column_combo = QComboBox()
-        self._filter_column_combo.setMaxVisibleItems(15)  # Limite la hauteur du dropdown
-        self._filter_column_combo.setEnabled(False)
-        self._filter_column_combo.setPlaceholderText("Colonne...")
-        self._filter_column_combo.setStyleSheet("""
-            QComboBox {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 6px 10px;
-                min-width: 140px;
-            }
-            QComboBox:disabled {
-                background-color: #f3f4f6;
-                color: #9ca3af;
-            }
-            QComboBox::drop-down {
-                border: none;
-            }
-        """)
-        self._filter_column_combo.currentTextChanged.connect(self._on_filter_column_changed)
-        row3.addWidget(self._filter_column_combo)
-        
-        # Dropdown : Sélection de la valeur
-        self._filter_value_combo = QComboBox()
-        self._filter_value_combo.setMaxVisibleItems(15)  # Limite la hauteur du dropdown
-        self._filter_value_combo.setEnabled(False)
-        self._filter_value_combo.setPlaceholderText("Valeur...")
-        self._filter_value_combo.setStyleSheet("""
-            QComboBox {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 6px 10px;
-                min-width: 140px;
-            }
-            QComboBox:disabled {
-                background-color: #f3f4f6;
-                color: #9ca3af;
-            }
-            QComboBox::drop-down {
-                border: none;
-            }
-        """)
-        self._filter_value_combo.currentTextChanged.connect(self._apply_filters)
-        row3.addWidget(self._filter_value_combo)
-        
-        row3.addStretch()
-        search_layout.addLayout(row3)
-        
-        # Ligne 4 : Ordre, Export CSV, Graphique
         row4 = QHBoxLayout()
-        row4.setSpacing(12)
-        
-        order_label = QLabel("Ordre:")
-        order_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        order_label.setFont(QFont("Segoe UI", 10))
-        row4.addWidget(order_label)
-        
-        self._order_combo = QComboBox()
-        self._order_combo.addItems(["A → Z", "Z → A"])
-        self._order_combo.setEnabled(False)
-        self._order_combo.setStyleSheet("""
-            QComboBox {
+        row4.setSpacing(8)
+
+        filter_label = QLabel("Filtrer par :")
+        filter_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
+        filter_label.setFont(QFont("Segoe UI", 11))
+        row4.addWidget(filter_label)
+
+        self._filter_column = QComboBox()
+        self._filter_column.addItem("(Aucun filtre)")
+        self._filter_column.currentTextChanged.connect(self._on_filter_column_changed)
+        self._filter_column.setStyleSheet(f"""
+            QComboBox {{
                 background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 6px 10px;
-                min-width: 100px;
-            }
-            QComboBox:disabled {
-                background-color: #f3f4f6;
-                color: #9ca3af;
-            }
+                color: {TEXT_PRIMARY};
+                border: 1px solid #d0d0d0;
+                border-radius: 4px;
+                padding: 4px 8px;
+                min-height: 24px;
+            }}
+            QComboBox:hover {{
+                border: 1px solid {ACCENT};
+            }}
         """)
-        self._order_combo.currentIndexChanged.connect(self._apply_sorting)
-        row4.addWidget(self._order_combo)
-        
+        row4.addWidget(self._filter_column, 2)
+
+        self._filter_value = QComboBox()
+        self._filter_value.addItem("(Toutes les valeurs)")
+        self._filter_value.currentTextChanged.connect(lambda _: self._schedule_filter_sort())
+        self._filter_value.setStyleSheet(f"""
+            QComboBox {{
+                background-color: #ffffff;
+                color: {TEXT_PRIMARY};
+                border: 1px solid #d0d0d0;
+                border-radius: 4px;
+                padding: 4px 8px;
+                min-height: 24px;
+            }}
+            QComboBox:hover {{
+                border: 1px solid {ACCENT};
+            }}
+        """)
+        row4.addWidget(self._filter_value, 2)
+
         row4.addStretch()
-        
-        # Bouton Export CSV
-        self._export_csv_btn = QPushButton("Exporter CSV")
-        self._export_csv_btn.setEnabled(False)
-        self._export_csv_btn.setMinimumHeight(32)
-        self._export_csv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._export_csv_btn.clicked.connect(self._export_to_csv)
-        self._export_csv_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {ACCENT};
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 4px 12px;
-            }}
-            QPushButton:hover {{
-                background-color: #4a4a6a;
-            }}
-            QPushButton:disabled {{
-                background-color: #d1d5db;
-                color: #9ca3af;
-            }}
-        """)
-        row4.addWidget(self._export_csv_btn)
-        
-        # Bouton Graphique de distribution
-        self._chart_btn = QPushButton("Distribution")
-        self._chart_btn.setEnabled(False)
-        self._chart_btn.setMinimumHeight(32)
-        self._chart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._chart_btn.clicked.connect(self._show_distribution_chart)
-        self._chart_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {ACCENT};
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 4px 12px;
-            }}
-            QPushButton:hover {{
-                background-color: #4a4a6a;
-            }}
-            QPushButton:disabled {{
-                background-color: #d1d5db;
-                color: #9ca3af;
-            }}
-        """)
-        row4.addWidget(self._chart_btn)
-        
         search_layout.addLayout(row4)
 
-        self._registry_label = QLabel()
-        self._registry_label.setWordWrap(True)
-        search_layout.addWidget(self._registry_label)
-        self._refresh_registry_label()
-        
+        row5 = QHBoxLayout()
+        row5.setSpacing(8)
+
+        order_label = QLabel("Ordre :")
+        order_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
+        order_label.setFont(QFont("Segoe UI", 11))
+        row5.addWidget(order_label)
+
+        self._sort_order = QComboBox()
+        self._sort_order.addItems(["A → Z", "Z → A"])
+        self._sort_order.currentTextChanged.connect(lambda _: self._schedule_filter_sort())
+        self._sort_order.setStyleSheet(f"""
+            QComboBox {{
+                background-color: #ffffff;
+                color: {TEXT_PRIMARY};
+                border: 1px solid #d0d0d0;
+                border-radius: 4px;
+                padding: 4px 8px;
+                min-height: 24px;
+            }}
+            QComboBox:hover {{
+                border: 1px solid {ACCENT};
+            }}
+        """)
+        row5.addWidget(self._sort_order, 1)
+
+        row5.addStretch()
+
+        self._btn_export_csv = QPushButton("Exporter CSV")
+        self._btn_export_csv.setMinimumHeight(34)
+        self._btn_export_csv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_export_csv.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {ACCENT};
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 14px;
+            }}
+            QPushButton:hover {{
+                background-color: #4a4a6a;
+            }}
+            QPushButton:pressed {{
+                background-color: #2a2a4a;
+            }}
+        """)
+        self._btn_export_csv.clicked.connect(self._export_csv)
+        row5.addWidget(self._btn_export_csv)
+
+        self._btn_plot_distribution = QPushButton("Distribution")
+        self._btn_plot_distribution.setMinimumHeight(34)
+        self._btn_plot_distribution.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_plot_distribution.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {ACCENT};
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 14px;
+            }}
+            QPushButton:hover {{
+                background-color: #4a4a6a;
+            }}
+            QPushButton:pressed {{
+                background-color: #2a2a4a;
+            }}
+        """)
+        self._btn_plot_distribution.clicked.connect(self._plot_distribution)
+        row5.addWidget(self._btn_plot_distribution)
+
+        search_layout.addLayout(row5)
+        self._pattern_panel.hide()
+
         layout.addWidget(search_group)
-        
+
         # Résultats
         results_group = self.make_group("Concordances")
         results_layout = QVBoxLayout(results_group)
-        
+
         self._stats_label = QLabel("Aucune recherche lancée.")
-        self._stats_label.setFont(QFont("Segoe UI", 10))
+        self._stats_label.setFont(QFont("Segoe UI", 11))
         self._stats_label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
         results_layout.addWidget(self._stats_label)
-        
+
         self._results_table = QTableWidget()
         self._results_table.setMinimumHeight(500)
-        
-        # Configuration initiale (4 colonnes)
         self._results_table.setColumnCount(4)
         self._results_table.setHorizontalHeaderLabels(["Contexte gauche", "Terme", "Contexte droit", "Source"])
-        
-        # Activer le tri
-        self._results_table.setSortingEnabled(True)
-        
+
         # Configuration des colonnes pour un meilleur affichage
         header = self._results_table.horizontalHeader()
         header.setStretchLastSection(True)  # La dernière colonne s'étend pour remplir l'espace
@@ -797,11 +656,11 @@ class ConcordancerPage(BasePage):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Terme
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)  # Contexte droit
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)  # Source - s'étend pour combler
-        
+
         # Définir les largeurs par défaut
         self._results_table.setColumnWidth(0, 350)  # Contexte gauche
         self._results_table.setColumnWidth(2, 350)  # Contexte droit
-        
+
         self._results_table.setAlternatingRowColors(True)
         self._results_table.setStyleSheet("""
             QTableWidget {
@@ -832,574 +691,572 @@ class ConcordancerPage(BasePage):
         """)
         results_layout.addWidget(self._results_table, 1)  # stretch factor = 1 pour prendre l'espace
         layout.addWidget(results_group, 1)  # stretch factor = 1 pour expansion
-        
+
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
-    def _refresh_closed_motifs_combo(self):
-        self._closed_motif_list.clear()
-        if not self._closed_motifs:
-            item = QListWidgetItem("Aucun motif disponible")
-            item.setData(Qt.ItemDataRole.UserRole, "")
-            self._closed_motif_list.addItem(item)
-            self._search_motif_btn.setEnabled(False)
-            return
-
-        for motif in self._closed_motifs:
-            item = QListWidgetItem(motif["label"])
-            item.setData(Qt.ItemDataRole.UserRole, motif["pattern"])
-            self._closed_motif_list.addItem(item)
-        self._closed_motif_list.setCurrentRow(0)
-        self._search_motif_btn.setEnabled(True)
-
-    def _filter_visible_metadata_columns(self, columns):
-        """Masque les colonnes de comptage redondantes dans le concordancier."""
-        visible_columns = list(columns)
-
-        if "num_words" in visible_columns and "word_count" in visible_columns:
-            visible_columns.remove("word_count")
-
-        if "num_sents" in visible_columns and "sentence_count" in visible_columns:
-            visible_columns.remove("sentence_count")
-        elif "num_sent" in visible_columns and "sentence_count" in visible_columns:
-            visible_columns.remove("sentence_count")
-
-        return visible_columns
-
-    def _update_search_mode_ui(self):
-        free_mode = self._radio_free_mode.isChecked()
-        cqp_mode = self._radio_cqp_mode.isChecked()
-        self._free_search_row.setVisible(free_mode or cqp_mode)
-        self._free_search_type_row.setVisible(free_mode)
-        self._closed_motif_row.setVisible(self._radio_closed_mode.isChecked())
-        self._cqp_hint_label.setVisible(cqp_mode)
-
-        if cqp_mode:
-            self._query_input.setPlaceholderText('Ex: [lemma="go"] []{0,3} [pos="NOUN"]')
-            self._search_btn.setText("Exécuter")
-        elif free_mode:
+    def _on_search_mode_changed(self, mode_label: str):
+        is_pattern_mode = mode_label == "Motifs enregistrés"
+        is_cqp_mode = mode_label == "CQP"
+        self._query_input.setVisible(not is_pattern_mode)
+        self._radio_word.setVisible(not is_pattern_mode and not is_cqp_mode)
+        self._radio_lemma.setVisible(not is_pattern_mode and not is_cqp_mode)
+        self._radio_pos.setVisible(not is_pattern_mode and not is_cqp_mode)
+        self._pattern_panel.setVisible(is_pattern_mode)
+        self._search_btn.setVisible(not is_pattern_mode)
+        if is_cqp_mode:
+            self._query_input.setPlaceholderText('Entrez une requête CQP, ex. [lemma="faire"] []{0,3} [pos="NOUN"]')
+        else:
             self._query_input.setPlaceholderText("Entrez un terme à rechercher...")
-            self._search_btn.setText("Rechercher")
+        if is_pattern_mode and not self._closed_pattern_entries:
+            self._load_closed_patterns()
 
-    def _validate_cqp_query(self, query: str) -> str:
-        """Valide sommairement une requête CQP saisie par l'utilisateur."""
-        stripped = query.strip()
-        if not stripped:
-            return "Veuillez entrer une requête CQP."
-
-        forbidden_tokens = [";", "exit", "show", "cat ", "dump", "set ", "tabulate", "group ", "count ", "size "]
-        lowered = stripped.lower()
-        if any(token in lowered for token in forbidden_tokens):
-            return (
-                "La requête CQP doit contenir uniquement le motif à chercher, "
-                "sans commandes CQP complètes."
+    def _load_closed_patterns(self):
+        self._closed_pattern_entries = load_closed_patterns_from_last_analysis(self._project_root)
+        self._populate_closed_patterns(self._closed_pattern_entries)
+        if self._closed_pattern_entries:
+            source_file = self._closed_pattern_entries[0].get("source_file", "")
+            self._pattern_info_label.setText(
+                f"{len(self._closed_pattern_entries)} motif(s) chargé(s) depuis {source_file}."
+            )
+        else:
+            self._pattern_info_label.setText(
+                "Aucun motif exploitable n'a été trouvé pour la dernière analyse."
             )
 
+    def _populate_closed_patterns(self, entries):
+        self._pattern_list.clear()
+        for entry in entries:
+            label = entry.get("display", "")
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            self._pattern_list.addItem(item)
+        if self._pattern_list.count() > 0:
+            self._pattern_list.setCurrentRow(0)
+
+    def _filter_closed_patterns(self, text: str):
+        needle = text.strip().lower()
+        if not needle:
+            self._populate_closed_patterns(self._closed_pattern_entries)
+            return
+        filtered = [
+            entry for entry in self._closed_pattern_entries
+            if needle in entry.get("display", "").lower()
+        ]
+        self._populate_closed_patterns(filtered)
+
+    def _guess_metadata_path(self) -> str:
+        """Localise le metadata.tsv de la dernière analyse.
+
+        Stratégie (pour tous les utilisateurs, chemins relatifs ou absolus) :
+        1. Lire last_analysis.json → analysis_info.json → config.path_metadata
+           et résoudre le chemin par rapport à la racine du projet.
+        2. Si introuvable, utiliser config.metadata_corpus_dir (même résolution)
+           et chercher metadata.tsv dedans.
+        3. Retourne "" si rien n'est trouvé.
+        """
+        last_analysis = self._project_root / "logs" / "last_analysis.json"
+        if not last_analysis.exists():
+            return ""
+        try:
+            with open(last_analysis, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            analysis_group_name = data.get("analysis_group_name", data.get("corpus_name", ""))
+            config_id = data.get("config_id", "")
+            if not (analysis_group_name and config_id):
+                return ""
+            info_path = (
+                self._project_root / "Data" / "analyses"
+                / analysis_group_name / config_id / "analysis_info.json"
+            )
+            if not info_path.exists():
+                return ""
+            with open(info_path, "r", encoding="utf-8") as f:
+                info = json.load(f)
+            config = info.get("config", {})
+
+            def _resolve(p: str) -> Path:
+                """Résout un chemin relatif par rapport à la racine du projet."""
+                path = Path(p)
+                return path if path.is_absolute() else self._project_root / path
+
+            # 1. Chemin direct stocké dans path_metadata
+            stored_path = config.get("path_metadata", "").strip()
+            if stored_path:
+                resolved = _resolve(stored_path)
+                if resolved.exists():
+                    return str(resolved)
+
+            # 2. Fallback : dériver depuis metadata_corpus_dir
+            corpus_dir = config.get("metadata_corpus_dir", "").strip()
+            if corpus_dir:
+                resolved_dir = _resolve(corpus_dir)
+                candidate = resolved_dir / "metadata.tsv"
+                if candidate.exists():
+                    return str(candidate)
+
+        except Exception:
+            pass
         return ""
-    
+
+    def _guess_registry_path(self) -> str:
+        """Localise le registre CWB de la dernière analyse.
+
+        Stratégie :
+        1. Lire last_analysis.json pour recuperer analysis_group_name et config_id
+        2. Construire le chemin : Data/analyses/{analysis_group_name}/{config_id}/cwb-corpus/registry
+        3. Si le dossier existe, l'utiliser
+        4. Sinon, retourner une chaine vide
+        """
+        last_analysis = self._project_root / "logs" / "last_analysis.json"
+        if not last_analysis.exists():
+            return ""
+
+        try:
+            with open(last_analysis, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            analysis_group_name = data.get("analysis_group_name", data.get("corpus_name", ""))
+            config_id = data.get("config_id", "")
+
+            if not (analysis_group_name and config_id):
+                return ""
+
+            # Construire le chemin vers le registre CWB de cette analyse
+            analysis_root = (
+                self._project_root / "Data" / "analyses"
+                / analysis_group_name / config_id
+            )
+            corpus = resolve_analysis_artifact(analysis_root, "cwb", "cwb_corpus", analysis_root / "cwb-corpus")
+            registry_path = corpus / "registry"
+
+            # Vérifier si le registre existe
+            if registry_path.exists():
+                return str(registry_path)
+            return ""
+
+        except Exception:
+            return ""
+
+    def _refresh_registry_status(self):
+        """Met à jour le libellé d'information sur le registry CWB utilisé."""
+        registry_dir = Path(self._registry_path)
+        registry_file = registry_dir / "merged"
+        is_ready = registry_dir.exists() and registry_file.exists()
+        state_text = "Disponible" if is_ready else "Introuvable"
+        state_color = "#166534" if is_ready else "#b91c1c"
+        self._registry_status_label.setText(
+            f"Registry CWB utilisé : <b style='color:{state_color};'>{state_text}</b><br>"
+            f"<span style='color:#6b7280;'>{registry_dir}</span>"
+        )
+
+    def refresh_from_latest_analysis(self, _results: dict | None = None):
+        """Recharge les chemins, motifs et métadonnées de la dernière analyse."""
+        self._registry_path = self._guess_registry_path()
+        self._metadata_path_value = self._guess_metadata_path()
+        self._refresh_registry_status()
+        self._load_metadata(show_message=False)
+
+        self._closed_pattern_entries = []
+        self._pattern_list.clear()
+        self._pattern_info_label.setText("Rafraîchissement des motifs de la dernière analyse...")
+
+        if self._search_mode.currentText() == "Motifs enregistrés":
+            self._load_closed_patterns()
+        else:
+            self._pattern_info_label.setText(
+                "Nouvelle analyse détectée. Les motifs seront rechargés en mode 'Motifs enregistrés'."
+            )
+
+        self._raw_results = []
+        self._displayed_results = []
+        self._results_table.setRowCount(0)
+        self._refresh_filter_values()
+        self._stats_label.setText(
+            "Concordancier mis à jour avec les données de la dernière analyse."
+        )
+
+    def _load_metadata(self, show_message: bool):
+        metadata_path = self._metadata_path_value.strip()
+        self._metadata_headers = []
+        self._metadata_map = {}
+
+        if not metadata_path:
+            self._filter_column.clear()
+            self._filter_column.addItem("(Aucun filtre)")
+            self._filter_value.clear()
+            self._filter_value.addItem("(Toutes les valeurs)")
+            return
+
+        path = Path(metadata_path)
+
+        if not path.exists():
+            self._filter_column.clear()
+            self._filter_column.addItem("(Aucun filtre)")
+            self._filter_value.clear()
+            self._filter_value.addItem("(Toutes les valeurs)")
+            if show_message:
+                QMessageBox.warning(self, "Metadata introuvable", f"Fichier introuvable:\n{path}")
+            return
+
+        try:
+            with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle, delimiter="\t")
+                self._metadata_headers = list(reader.fieldnames or [])
+                for row in reader:
+                    row_id = (row.get("id") or "").strip()
+                    if not row_id:
+                        continue
+                    self._metadata_map[row_id] = row
+                    self._metadata_map[Path(row_id).stem] = row
+
+            available_filter_cols = [h for h in self._metadata_headers if h != "id"]
+            self._filter_column.blockSignals(True)
+            current = self._filter_column.currentText() if self._filter_column.count() else "(Aucun filtre)"
+            self._filter_column.clear()
+            self._filter_column.addItem("(Aucun filtre)")
+            self._filter_column.addItems(available_filter_cols)
+            if current and self._filter_column.findText(current) >= 0:
+                self._filter_column.setCurrentText(current)
+            self._filter_column.blockSignals(False)
+            self._refresh_filter_values()
+
+            if show_message:
+                QMessageBox.information(
+                    self,
+                    "Metadata chargé",
+                    f"{len(self._metadata_map)} clés metadata chargées depuis:\n{path}"
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Erreur metadata", f"Impossible de charger metadata.tsv:\n{exc}")
+
+    def _get_metadata_row(self, source: str) -> dict:
+        if source in self._metadata_map:
+            return self._metadata_map[source]
+        source_stem = Path(source).stem
+        return self._metadata_map.get(source_stem, {})
+
+    def _refresh_filter_values(self):
+        selected_column = self._filter_column.currentText().strip()
+        self._filter_value.blockSignals(True)
+        self._filter_value.clear()
+        self._filter_value.addItem("(Toutes les valeurs)")
+
+        if selected_column and selected_column != "(Aucun filtre)":
+            values = sorted({
+                str(row.get("metadata", {}).get(selected_column, "")).strip()
+                for row in self._raw_results
+                if str(row.get("metadata", {}).get(selected_column, "")).strip()
+            })
+            self._filter_value.addItems(values)
+
+        self._filter_value.blockSignals(False)
+
+    def _on_filter_column_changed(self, _value: str):
+        self._refresh_filter_values()
+        self._schedule_filter_sort()  # Utiliser le debouncing
+
+    def _schedule_filter_sort(self):
+        """Redémarre le timer de debouncing pour éviter trop d'appels consécutifs."""
+        self._filter_timer.start()  # Redémarre le timer à chaque appel
+
+    def _apply_filters_sort(self):
+        """Applique immédiatement le filtre et tri (pour compatibilité)."""
+        self._filter_timer.stop()  # Annule le timer en attente
+        self._apply_filters_sort_now()
+
+    def _apply_filters_sort_now(self):
+        """Applique le filtre et tri alphabétique intelligent.
+
+        Tri par :
+        - La colonne de filtre sélectionnée si elle existe
+        - Sinon par la source (ID du texte)
+
+        Ordre alphabétique (A→Z) ou inverse (Z→A).
+        """
+        filtered = list(self._raw_results)
+        selected_column = self._filter_column.currentText().strip()
+        selected_value = self._filter_value.currentText().strip()
+
+        # Filtrage
+        if selected_column and selected_column != "(Aucun filtre)" and selected_value and selected_value != "(Toutes les valeurs)":
+            filtered = [
+                row for row in filtered
+                if str(row.get("metadata", {}).get(selected_column, "")).strip() == selected_value
+            ]
+
+        # Tri alphabétique intelligent
+        reverse = self._sort_order.currentText().strip() == "Z → A"
+
+        if selected_column and selected_column != "(Aucun filtre)":
+            # Tri par la colonne de métadonnées sélectionnée
+            filtered.sort(
+                key=lambda row: str(row.get("metadata", {}).get(selected_column, "")).strip().lower(),
+                reverse=reverse,
+            )
+        else:
+            # Tri par défaut : source (ID du texte)
+            filtered.sort(
+                key=lambda row: row.get("source", "").lower(),
+                reverse=reverse,
+            )
+
+        self._displayed_results = filtered
+        self._render_results_table(filtered)
+
+    def _render_results_table(self, rows):
+        """Affiche les résultats dans le tableau avec optimisations pour grandes listes."""
+        # Limite de résultats affichés pour éviter les freezes
+        MAX_DISPLAY = 10000
+        total_rows = len(rows)
+        truncated = total_rows > MAX_DISPLAY
+
+        if truncated:
+            display_rows = rows[:MAX_DISPLAY]
+        else:
+            display_rows = rows
+
+        metadata_cols = [h for h in self._metadata_headers if h != "id"]
+        headers = ["Contexte gauche", "Terme", "Contexte droit", "Source"] + metadata_cols
+
+        # Optimisations pour éviter les freezes avec beaucoup de données
+        self._results_table.setSortingEnabled(False)  # Désactiver le tri automatique
+        self._results_table.setUpdatesEnabled(False)  # Désactiver les repaints pendant le remplissage
+
+        try:
+            self._results_table.setColumnCount(len(headers))
+            self._results_table.setHorizontalHeaderLabels(headers)
+            self._results_table.setRowCount(len(display_rows))
+
+            for row_index, row in enumerate(display_rows):
+                item_left = QTableWidgetItem(row.get("left", ""))
+                item_left.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._results_table.setItem(row_index, 0, item_left)
+
+                item_keyword = QTableWidgetItem(row.get("keyword", ""))
+                item_keyword.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+                item_keyword.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self._results_table.setItem(row_index, 1, item_keyword)
+
+                item_right = QTableWidgetItem(row.get("right", ""))
+                item_right.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                self._results_table.setItem(row_index, 2, item_right)
+
+                item_source = QTableWidgetItem(row.get("source", ""))
+                item_source.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self._results_table.setItem(row_index, 3, item_source)
+
+                for offset, col in enumerate(metadata_cols, start=4):
+                    item_meta = QTableWidgetItem(str(row.get("metadata", {}).get(col, "")))
+                    item_meta.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self._results_table.setItem(row_index, offset, item_meta)
+        finally:
+            # Réactiver les updates et le tri
+            self._results_table.setUpdatesEnabled(True)
+            self._results_table.setSortingEnabled(False)  # Garder désactivé car on gère le tri manuellement
+
+        # Message avec avertissement si tronqué
+        if truncated:
+            self._stats_label.setText(
+                f"⚠️ {len(display_rows)} résultats affichés sur {total_rows} filtrés "
+                f"({len(self._raw_results)} occurrences totales). "
+                f"Affinez vos filtres pour voir plus de résultats."
+            )
+        else:
+            self._stats_label.setText(
+                f"{len(display_rows)} résultat(s) affiché(s) / {len(self._raw_results)} occurrence(s) trouvée(s)."
+            )
+
     def _run_search(self):
-        query = self._query_input.text().strip()
-        
-        if not query:
-            self._stats_label.setText("Veuillez entrer un terme à rechercher.")
+        self._registry_path = self._guess_registry_path()
+        self._refresh_registry_status()
+
+        registry_dir = Path(self._registry_path) if self._registry_path else None
+        registry_file = registry_dir / "merged" if registry_dir else None
+        if not registry_dir or not registry_file or not registry_file.exists():
+            self._stats_label.setText(
+                "Aucun registry CWB valide n'est disponible. Lancez d'abord une analyse terminée."
+            )
             self._results_table.setRowCount(0)
             return
 
-        if self._radio_cqp_mode.isChecked():
-            validation_error = self._validate_cqp_query(query)
-            if validation_error:
-                self._stats_label.setText(validation_error)
+        latest_metadata = self._guess_metadata_path()
+        if latest_metadata != self._metadata_path_value:
+            self._metadata_path_value = latest_metadata
+            self._load_metadata(show_message=False)
+
+        current_mode = self._search_mode.currentText()
+        is_pattern_mode = current_mode == "Motifs enregistrés"
+        is_cqp_mode = current_mode == "CQP"
+        query = self._query_input.text().strip()
+        search_type = "word"
+        selected_pattern = None
+
+        if is_pattern_mode:
+            current_item = self._pattern_list.currentItem()
+            if current_item is None:
+                self._stats_label.setText("Veuillez d'abord sélectionner un motif.")
                 self._results_table.setRowCount(0)
                 return
-            self._execute_search(query, "cqp", motif_label="requête CQP")
-            return
-        
-        # Déterminer le type de recherche
-        if self._radio_word.isChecked():
-            search_type = "word"
-        elif self._radio_lemma.isChecked():
-            search_type = "lemma"
+            selected_pattern = current_item.data(Qt.ItemDataRole.UserRole) or {}
+            display_label = selected_pattern.get("display", "motif")
+            self._stats_label.setText(f"Recherche en cours du motif '{display_label}'...")
         else:
-            search_type = "pos"
+            if not query:
+                self._stats_label.setText("Veuillez entrer une recherche.")
+                self._results_table.setRowCount(0)
+                return
 
-        self._execute_search(query, search_type)
+            if is_cqp_mode:
+                self._stats_label.setText("Recherche CQP en cours...")
+            else:
+                # Déterminer le type de recherche
+                if self._radio_word.isChecked():
+                    search_type = "word"
+                elif self._radio_lemma.isChecked():
+                    search_type = "lemma"
+                else:
+                    search_type = "pos"
 
-    def _run_closed_motif_search(self):
-        if not self._closed_motifs:
-            self._stats_label.setText("Aucun motif disponible pour la dernière analyse.")
-            return
+                # Afficher un message de chargement
+                self._stats_label.setText(f"Recherche en cours de '{query}' ({search_type})...")
 
-        current_item = self._closed_motif_list.currentItem()
-        if current_item is None:
-            self._stats_label.setText("Sélectionnez un motif.")
-            return
-
-        motif_label = current_item.text().strip()
-        pattern = current_item.data(Qt.ItemDataRole.UserRole)
-        if not pattern:
-            self._stats_label.setText("Sélectionnez un motif.")
-            return
-
-        self._execute_search(pattern, "cqp", motif_label=motif_label)
-
-    def _execute_search(self, query: str, search_type: str, motif_label: str = ""):
-        search_label = query
-        if search_type == "cqp":
-            search_label = motif_label or "requête CQP"
-        self._last_search_label = search_label
-        self._last_search_type = search_type
-        
-        # Afficher un message de chargement
-        self._stats_label.setText(f"Recherche en cours de '{search_label}' ({search_type})...")
         self._results_table.setRowCount(0)
         self._search_btn.setEnabled(False)
-        self._search_motif_btn.setEnabled(False)
 
-        if not self._registry_path or not Path(self._registry_path).exists():
-            self._stats_label.setText(
-                "Registry CWB introuvable. Lancez d'abord une analyse complète terminée, puis rouvrez le concordancier."
-            )
-            self._search_btn.setEnabled(True)
-            self._search_motif_btn.setEnabled(bool(self._closed_motifs))
-            return
-        
         try:
-            # Lancer la recherche CQP
-            concordances = search_concordances(
-                query=query,
-                search_type=search_type,
-                context_words=10,
-                registry_path=self._registry_path
-            )
-
-            if search_type == "cqp" and self._closed_motif_display_mode == "motif":
-                motif_text = motif_label or query
-                concordances = [
-                    (left_context, motif_text, right_context, source_id)
-                    for left_context, _keyword, right_context, source_id in concordances
-                ]
-            
-            if not concordances:
-                self._stats_label.setText(
-                    f"Aucune occurrence trouvée dans le corpus. Registry utilisé : {self._registry_path}"
+            if is_pattern_mode:
+                concordances = search_concordances_cqp_pattern(
+                    cqp_pattern=selected_pattern.get("cqp_pattern", ""),
+                    context_words=10,
+                    registry_path=self._registry_path
                 )
-                self._enriched_data = []
-                self._metadata_columns = []
-                self._update_filters([])
-                return
-            
-            # Enrichir avec métadonnées
-            self._enriched_data = enrich_concordances_with_metadata(concordances)
-            
-            # Détecter les colonnes de métadonnées disponibles
-            if self._enriched_data:
-                first_item = self._enriched_data[0]
-                base_cols = ['left_context', 'keyword', 'right_context', 'source_id']
-                raw_metadata_columns = [k for k in first_item.keys() if k not in base_cols]
-                self._metadata_columns = self._filter_visible_metadata_columns(raw_metadata_columns)
-                print(f"[Concordancier] Colonnes détectées dans les données enrichies : {list(first_item.keys())}")
-                print(f"[Concordancier] Colonnes de métadonnées : {self._metadata_columns}")
+            elif is_cqp_mode:
+                concordances = search_concordances_cqp_pattern(
+                    cqp_pattern=query,
+                    context_words=10,
+                    registry_path=self._registry_path
+                )
             else:
-                self._metadata_columns = []
-                print("[Concordancier] Aucune donnée enrichie")
-            
-            # Mettre à jour les filtres
-            self._update_filters(self._metadata_columns)
-            
-            # Configurer le tableau avec colonnes dynamiques
-            base_headers = ["Contexte gauche", "Terme", "Contexte droit", "Source"]
-            all_headers = base_headers + self._metadata_columns
-            self._results_table.setColumnCount(len(all_headers))
-            self._results_table.setHorizontalHeaderLabels(all_headers)
-            
-            # Configurer les largeurs de colonnes
-            header = self._results_table.horizontalHeader()
-            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)  # Contexte gauche
-            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Terme
-            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)  # Contexte droit
-            
-            # Source et métadonnées : ResizeToContents
-            for i in range(3, len(all_headers)):
-                header.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
-            
-            # Définir largeurs par défaut pour contextes
-            self._results_table.setColumnWidth(0, 300)
-            self._results_table.setColumnWidth(2, 300)
-            
-            # Remplir le tableau
-            self._populate_table()
-            
-            # Mettre à jour les statistiques
-            self._update_stats()
-            
+                # Lancer la recherche CQP
+                concordances = search_concordances(
+                    query=query,
+                    search_type=search_type,
+                    context_words=10,
+                    registry_path=self._registry_path
+                )
+
+            if not concordances:
+                if is_pattern_mode:
+                    self._stats_label.setText("Aucune occurrence du motif sélectionné n'a été trouvée dans le corpus.")
+                elif is_cqp_mode:
+                    self._stats_label.setText("Aucune occurrence trouvée pour cette requête CQP.")
+                else:
+                    self._stats_label.setText(
+                        f"Aucune occurrence de '{query}' trouvée dans le corpus."
+                    )
+                return
+
+            # Formater et afficher les résultats
+            formatted = format_concordances_for_display(concordances)
+            self._raw_results = []
+            show_mode = self._closed_pattern_display_mode()
+            for left, keyword, right, source in formatted:
+                if is_pattern_mode and show_mode == "motif":
+                    keyword_value = selected_pattern.get("display", keyword)
+                else:
+                    keyword_value = keyword
+                self._raw_results.append(
+                    {
+                        "left": left,
+                        "keyword": keyword_value,
+                        "right": right,
+                        "source": source,
+                        "metadata": self._get_metadata_row(source),
+                    }
+                )
+
+            self._refresh_filter_values()
+            self._apply_filters_sort()
+
         except Exception as e:
-            self._stats_label.setText(f"Erreur lors de la recherche: {str(e)}")
-            import traceback
-            traceback.print_exc()
-        
+            if is_cqp_mode:
+                self._stats_label.setText(f"Erreur dans la requête CQP: {str(e)}")
+            else:
+                self._stats_label.setText(f"Erreur lors de la recherche: {str(e)}")
+
         finally:
             self._search_btn.setEnabled(True)
-            self._search_motif_btn.setEnabled(bool(self._closed_motifs))
-    
-    def _populate_table(self):
-        """Remplit le tableau avec les données enrichies."""
-        self._results_table.setSortingEnabled(False)  # Désactiver le tri pendant remplissage
-        self._results_table.setRowCount(len(self._enriched_data))
-        
-        for row, item in enumerate(self._enriched_data):
-            # Contexte gauche (aligné à droite)
-            item_left = QTableWidgetItem(item['left_context'])
-            item_left.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self._results_table.setItem(row, 0, item_left)
-            
-            # Terme trouvé (gras, centré)
-            item_keyword = QTableWidgetItem(item['keyword'])
-            item_keyword.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-            item_keyword.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._results_table.setItem(row, 1, item_keyword)
-            
-            # Contexte droit (aligné à gauche)
-            item_right = QTableWidgetItem(item['right_context'])
-            item_right.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            self._results_table.setItem(row, 2, item_right)
-            
-            # Source
-            item_source = QTableWidgetItem(item['source_id'])
-            item_source.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._results_table.setItem(row, 3, item_source)
-            
-            # Colonnes de métadonnées
-            for col_idx, col_name in enumerate(self._metadata_columns, start=4):
-                value = str(item.get(col_name, ""))
-                item_meta = QTableWidgetItem(value)
-                item_meta.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self._results_table.setItem(row, col_idx, item_meta)
-        
-        self._results_table.setSortingEnabled(True) 
-    
-    def _update_filters(self, metadata_columns):
-        """Met à jour le dropdown des colonnes de métadonnées disponibles."""
-        # Réinitialiser les dropdowns
-        self._filter_column_combo.clear()
-        self._filter_value_combo.clear()
-        self._filter_column_combo.setEnabled(False)
-        self._filter_value_combo.setEnabled(False)
-        self._order_combo.setEnabled(False)
-        self._export_csv_btn.setEnabled(False)
-        self._chart_btn.setEnabled(False)
-        
-        if not metadata_columns or not self._enriched_data:
-            return
-        
-        # Remplir le dropdown des colonnes
-        self._filter_column_combo.addItem("Toutes les occurrences")  # Option par défaut
-        self._filter_column_combo.addItems(metadata_columns)
-        self._filter_column_combo.setEnabled(True)
-        
-        # Activer les boutons d'export et graphique
-        self._export_csv_btn.setEnabled(True)
-        self._chart_btn.setEnabled(True)
-    
-    def _on_filter_column_changed(self, column_name: str):
-        """Met à jour les valeurs disponibles quand on change de colonne."""
-        self._filter_value_combo.clear()
-        
-        if not column_name or column_name == "Toutes les occurrences":
-            self._filter_value_combo.setEnabled(False)
-            self._order_combo.setEnabled(False)
-            # Afficher toutes les lignes
-            for row in range(self._results_table.rowCount()):
-                self._results_table.setRowHidden(row, False)
-            self._update_stats()
-            return
-        
-        # Extraire les valeurs uniques pour cette colonne
-        values = sorted(set(str(item.get(column_name, "")) for item in self._enriched_data))
-        values = [v for v in values if v]  # Retirer les valeurs vides
-        
-        # Bloquer les signaux pendant le remplissage pour éviter les appels inutiles
-        self._filter_value_combo.blockSignals(True)
-        self._filter_value_combo.addItem("Toutes les valeurs")
-        self._filter_value_combo.addItems(values)
-        self._filter_value_combo.setCurrentIndex(0)  # Sélectionner "Toutes les valeurs" par défaut
-        self._filter_value_combo.blockSignals(False)
-        self._filter_value_combo.setEnabled(True)
-        self._order_combo.setEnabled(True)
-        
-        # Appliquer le filtre pour afficher toutes les lignes (car "Toutes les valeurs" est sélectionné)
-        self._apply_filters()
-    
-    def _apply_filters(self):
-        """Applique le filtre sélectionné et cache les lignes non-conformes."""
-        if not self._enriched_data:
-            return
-        
-        column_name = self._filter_column_combo.currentText()
-        filter_value = self._filter_value_combo.currentText()
-        
-        # Si pas de filtre actif, afficher toutes les lignes
-        if not column_name or column_name == "Toutes les occurrences" or filter_value == "Toutes les valeurs":
-            for row in range(self._results_table.rowCount()):
-                self._results_table.setRowHidden(row, False)
-            self._update_stats()
-            return
-        
-        # Trouver l'index de la colonne dans les métadonnées
-        if column_name not in self._metadata_columns:
-            return
-        
-        col_idx = self._metadata_columns.index(column_name) + 4  # +4 pour left/keyword/right/source
-        
-        # Filtrer les lignes
-        visible_count = 0
-        for row in range(self._results_table.rowCount()):
-            cell_item = self._results_table.item(row, col_idx)
-            cell_value = cell_item.text() if cell_item else ""
-            show = (cell_value == filter_value)
-            self._results_table.setRowHidden(row, not show)
-            if show:
-                visible_count += 1
-        
-        self._update_stats()
-    
-    def _apply_sorting(self):
-        """Applique le tri A->Z ou Z->A sur la colonne filtrée."""
-        column_name = self._filter_column_combo.currentText()
-        if not column_name or column_name == "Toutes les occurrences":
-            return
-        
-        if column_name not in self._metadata_columns:
-            return
-        
-        col_idx = self._metadata_columns.index(column_name) + 4
-        order = Qt.SortOrder.AscendingOrder if self._order_combo.currentText() == "A → Z" else Qt.SortOrder.DescendingOrder
-        self._results_table.sortItems(col_idx, order)
-    
-    def _update_stats(self):
-        """Met à jour les statistiques affichées."""
-        if not self._enriched_data:
-            return
-        
-        total = len(self._enriched_data)
-        visible = sum(1 for row in range(self._results_table.rowCount()) 
-                     if not self._results_table.isRowHidden(row))
 
-        query = self._last_search_label or self._query_input.text().strip()
-        search_type = self._last_search_type or "word"
-        
-        if self._metadata_columns:
-            meta_info = f" avec métadonnées ({', '.join(self._metadata_columns)})"
-        else:
-            meta_info = " (aucune métadonnée chargée - lancez une analyse d'abord)"
-        
-        self._stats_label.setText(
-            f"{visible} / {total} occurrence(s) affichée(s) pour '{query}' ({search_type}){meta_info}."
+    def _export_csv(self):
+        if not self._displayed_results:
+            QMessageBox.information(self, "Export CSV", "Aucun résultat à exporter.")
+            return
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_path = self._project_root / "logs" / f"concordances_{timestamp}.csv"
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exporter les concordances",
+            str(default_path),
+            "CSV (*.csv)",
         )
-    
-    def _export_to_csv(self):
-        """Exporte les concordances visibles en CSV."""
-        if not self._enriched_data:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Export impossible", "Aucune concordance à exporter.")
+        if not selected:
             return
-        
-        from PyQt6.QtWidgets import QFileDialog
-        import csv
-        
-        # Demander le fichier de destination
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, 
-            "Exporter les concordances", 
-            str(self._project_root / "concordances.csv"),
-            "CSV (*.csv)"
-        )
-        
-        if not file_path:
+
+        metadata_cols = [h for h in self._metadata_headers if h != "id"]
+        headers = ["left_context", "keyword", "right_context", "source"] + metadata_cols
+        with open(selected, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers)
+            writer.writeheader()
+            for row in self._displayed_results:
+                out = {
+                    "left_context": row.get("left", ""),
+                    "keyword": row.get("keyword", ""),
+                    "right_context": row.get("right", ""),
+                    "source": row.get("source", ""),
+                }
+                for col in metadata_cols:
+                    out[col] = row.get("metadata", {}).get(col, "")
+                writer.writerow(out)
+
+        QMessageBox.information(self, "Export CSV", f"Export terminé:\n{selected}")
+
+    def _plot_distribution(self):
+        """Ouvre une fenêtre avec le graphique de distribution."""
+        if not self._displayed_results:
+            QMessageBox.information(self, "Distribution", "Aucun résultat à visualiser.")
             return
-        
-        # Collecter les lignes visibles
-        rows_to_export = []
-        for row in range(self._results_table.rowCount()):
-            if not self._results_table.isRowHidden(row):
-                row_data = {}
-                row_data['left_context'] = self._results_table.item(row, 0).text()
-                row_data['keyword'] = self._results_table.item(row, 1).text()
-                row_data['right_context'] = self._results_table.item(row, 2).text()
-                row_data['source_id'] = self._results_table.item(row, 3).text()
-                
-                # Ajouter les colonnes de métadonnées
-                for col_idx, col_name in enumerate(self._metadata_columns, start=4):
-                    item = self._results_table.item(row, col_idx)
-                    row_data[col_name] = item.text() if item else ""
-                
-                rows_to_export.append(row_data)
-        
-        # Écrire le CSV
-        if rows_to_export:
-            fieldnames = ['left_context', 'keyword', 'right_context', 'source_id'] + self._metadata_columns
-            with open(file_path, 'w', encoding='utf-8', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
-                writer.writeheader()
-                writer.writerows(rows_to_export)
-            
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "Export réussi", f"{len(rows_to_export)} concordance(s) exportée(s) vers :\n{file_path}")
-    
-    def _show_distribution_chart(self):
-        """Affiche un graphique de distribution des occurrences par métadonnée."""
-        column_name = self._filter_column_combo.currentText()
-        
-        if not column_name or column_name == "Toutes les occurrences":
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Sélection requise", "Veuillez sélectionner une colonne de métadonnées pour afficher la distribution.")
+
+        selected_column = self._filter_column.currentText().strip()
+        if not selected_column or selected_column == "(Aucun filtre)":
+            QMessageBox.information(
+                self,
+                "Distribution",
+                "Sélectionnez d'abord une colonne metadata dans le filtre pour générer la distribution."
+            )
             return
-        
-        if not self._enriched_data:
+
+        if not MATPLOTLIB_AVAILABLE:
+            QMessageBox.warning(self, "Distribution", "matplotlib est indisponible dans l'environnement courant.")
             return
-        
-        # Compter les occurrences par valeur
-        from collections import Counter
-        values = [str(item.get(column_name, "")) for item in self._enriched_data if item.get(column_name)]
-        distribution = Counter(values)
-        
-        if not distribution:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Pas de données", f"Aucune donnée pour la colonne '{column_name}'.")
+
+        # Calculer les occurrences
+        counts = {}
+        for row in self._displayed_results:
+            value = str(row.get("metadata", {}).get(selected_column, "")).strip() or "(vide)"
+            counts[value] = counts.get(value, 0) + 1
+
+        # Vérifier qu'il y a au moins 2 valeurs uniques
+        if len(counts) < 2:
+            QMessageBox.information(
+                self,
+                "Distribution",
+                "Le graphique nécessite au moins 2 valeurs différentes.\n"
+                "Actuellement, tous les résultats affichés ont la même valeur pour cette colonne."
+            )
             return
-        
-        # Créer un graphique simple avec matplotlib
-        try:
-            import matplotlib
-            matplotlib.use('Qt5Agg')
-            import matplotlib.pyplot as plt
-            from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
-            from PyQt6.QtWidgets import QDialog, QVBoxLayout
-            
-            # Créer une fenêtre de dialogue
-            dialog = QDialog(self)
-            dialog.setWindowTitle(f"Distribution : {column_name}")
-            layout = QVBoxLayout(dialog)
-            layout.setContentsMargins(10, 10, 10, 10)
-            layout.setSpacing(8)
-            
-            # Trier les données par fréquence décroissante
-            sorted_items = sorted(distribution.items(), key=lambda x: x[1], reverse=True)
-            labels = [item[0] for item in sorted_items]
-            counts = [item[1] for item in sorted_items]
-            
-            # Tronquer les labels très longs pour meilleure lisibilité
-            def truncate_label(label, max_length=50):
-                return label if len(str(label)) <= max_length else str(label)[:max_length-3] + "..."
-            
-            labels = [truncate_label(l) for l in labels]
-            
-            # Nombre d'éléments
-            num_items = len(labels)
-            
-            # Logique selon le nombre d'éléments
-            if num_items <= 15:
-                # ≤ 15 éléments : Graphique vertical standard
-                fig, ax = plt.subplots(figsize=(10, 6))
-                ax.bar(labels, counts, color='#5a5a8a')
-                ax.set_xlabel(column_name, fontsize=12)
-                ax.set_ylabel('Nombre d\'occurrences', fontsize=12)
-                ax.set_title(f'Distribution des occurrences par {column_name}', fontsize=14, fontweight='bold')
-                # Rotation 45° avec alignement à droite
-                plt.xticks(rotation=45, ha='right')
-                plt.tight_layout()
-                
-                # Pas de scroll, fenêtre standard
-                canvas = FigureCanvasQTAgg(fig)
-                layout.addWidget(canvas)
-                dialog.resize(800, 650)
-                
-            else:
-                # > 15 éléments : Graphique horizontal avec scroll
-                fig_height = max(8, num_items * 0.4)
-                fig, ax = plt.subplots(figsize=(9.5, fig_height))  # Largeur réduite à 9.5 pour tenir dans la fenêtre
-                
-                # Barres horizontales
-                y_positions = range(len(labels))
-                ax.barh(y_positions, counts, color='#5a5a8a', height=0.5)  # Espacement 0.5
-                ax.set_yticks(y_positions)
-                
-                # Taille de police adaptée selon le nombre d'éléments
-                if num_items > 50:
-                    fontsize_labels = 7
-                elif num_items > 30:
-                    fontsize_labels = 8
-                else:
-                    fontsize_labels = 9
-                
-                ax.set_yticklabels(labels, fontsize=fontsize_labels)
-                ax.set_xlabel('Nombre d\'occurrences', fontsize=12)
-                ax.set_ylabel(column_name, fontsize=12)
-                ax.set_title(f'Distribution des occurrences par {column_name}', fontsize=14, fontweight='bold')
-                ax.invert_yaxis()  # Le plus grand en haut
-                
-                # Ajuster les marges - réduire la largeur pour tenir dans la fenêtre
-                plt.subplots_adjust(left=0.25, right=0.98, top=0.98, bottom=0.03)
-                
-                # Canvas dans QWidget container
-                canvas = FigureCanvasQTAgg(fig)
-                canvas.setMinimumHeight(int(fig_height * 100))  # Hauteur canvas = 12 (en fait fig_height * 100 pixels)
-                canvas.setMinimumWidth(950)  # Largeur fixe pour correspondre à la fenêtre
-                
-                canvas_widget = QWidget()
-                canvas_layout = QVBoxLayout(canvas_widget)
-                canvas_layout.setContentsMargins(0, 0, 0, 0)
-                canvas_layout.addWidget(canvas)
-                
-                # Container dans QScrollArea
-                from PyQt6.QtWidgets import QScrollArea
-                from PyQt6.QtCore import Qt as QtCore_Qt
-                scroll = QScrollArea()
-                scroll.setWidget(canvas_widget)
-                scroll.setWidgetResizable(False)  # Important : False pour respecter la taille du canvas
-                scroll.setVerticalScrollBarPolicy(QtCore_Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-                scroll.setHorizontalScrollBarPolicy(QtCore_Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-                
-                # Ajouter le scroll avec stretch factor pour qu'il prenne tout l'espace disponible
-                layout.addWidget(scroll, 1)
-                
-                # Fenêtre adaptée à la largeur du graphique
-                dialog.resize(1000, 750)
-            
-            # Bouton pour sauvegarder le graphique
-            btn_save = QPushButton("Enregistrer le graphique")
-            btn_save.setMinimumHeight(34)
-            btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_save.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {ACCENT};
-                    color: #ffffff;
-                    border: none;
-                    border-radius: 6px;
-                    padding: 6px 14px;
-                }}
-                QPushButton:hover {{
-                    background-color: #4a4a6a;
-                }}
-            """)
-            
-            def save_chart():
-                from PyQt6.QtWidgets import QFileDialog
-                file_path, _ = QFileDialog.getSaveFileName(
-                    dialog,
-                    "Enregistrer le graphique",
-                    str(self._project_root / f"distribution_{column_name}.png"),
-                    "PNG (*.png);;PDF (*.pdf);;SVG (*.svg)"
-                )
-                if file_path:
-                    fig.savefig(file_path, dpi=300, bbox_inches='tight')
-                    from PyQt6.QtWidgets import QMessageBox
-                    QMessageBox.information(dialog, "Sauvegarde réussie", f"Graphique enregistré :\n{file_path}")
-            
-            btn_save.clicked.connect(save_chart)
-            layout.addWidget(btn_save)
-            
-            dialog.exec()
-            
-        except ImportError:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Matplotlib requis", "Installez matplotlib pour afficher les graphiques : pip install matplotlib")
+
+        # Ouvrir le dialogue
+        dialog = DistributionDialog(selected_column, counts, self._project_root, self)
+        dialog.exec()

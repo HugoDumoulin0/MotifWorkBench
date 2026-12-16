@@ -13,12 +13,19 @@ import enslave_perl
 import subprocess
 import os
 import datetime
+from pathlib import Path
 import compute_CQP
 import tools
 
-def compute_early_df_lemmes(seuil, early_pos4lemma, registry_path=""):
-    if not registry_path:
-        raise ValueError("registry_path est requis pour compute_early_df_lemmes().")
+def compute_early_df_lemmes(seuil, early_pos4lemma, registry_path):
+    """
+    Calcule le dataframe des lemmes pour early selection.
+
+    Args:
+        seuil: Nombre de lemmes à considérer
+        early_pos4lemma: Pattern POS pour filtrer les lemmes
+        registry_path: Chemin vers le registry CWB
+    """
     T, dictionnaire_t = enslave_perl.cqp_general(registry_path)
     lignes_table = []
     print("indexing lemma")
@@ -40,16 +47,19 @@ def compute_early_df_lemmes(seuil, early_pos4lemma, registry_path=""):
     return df_lemma, T, dictionnaire_t
 
 def dictionnaire_t_target(dictionnaire_t, df_target,partition_cible):
-    df_target["taille"]=df_target.index.map(dictionnaire_t)
-    dictionnaire_t_result = df_target.groupby(partition_cible)["taille"].sum().to_dict()
-    return dictionnaire_t_result
+    """Agrège les tailles de textes par colonne de métadonnées."""
+    return compute_CQP.aggregate_t_by_metadata(dictionnaire_t, df_target, partition_cible)
+
+
+def _load_specif_rows(specif_output_path, seuil_banalité):
+    df_specif = pd.read_csv(specif_output_path, sep="\t", index_col=0, quoting=3)
+    return df_specif, tri_lemma(df_specif, seuil_banalité)
 
 def compute_specifs_function(df_k, path_out, T, dictionnaire_t, seuil,minsup_percent, execution_time,early_pos4lemma):
     dictionnaire_f = df_k.T.sum(axis=1).to_dict()
     dictionnaire_k = df_k.to_dict()
     données_specifs = []
-    if early_pos4lemma==".*":
-        early_pos4lemma="allPos"
+    early_pos4lemma = compute_CQP.sanitize_path_component(early_pos4lemma)
     for motif in dictionnaire_k.keys():
         for texte in dictionnaire_k[motif].keys():
             données_specifs.append({
@@ -58,68 +68,100 @@ def compute_specifs_function(df_k, path_out, T, dictionnaire_t, seuil,minsup_per
                 "k":dictionnaire_k[motif][texte],
                 "f":dictionnaire_f[motif],
                 "t":dictionnaire_t[texte],
-                "T":T    
+                "T":T
                 })
     df_spec = pd.DataFrame(données_specifs)
     file_out=f"{path_out}{seuil}{early_pos4lemma}SpecifsLemma.tsv"
     print("file specif out !")
     df_spec.to_csv(file_out, sep="\t", encoding="utf-8", index=False)
     print("begining computing with R")
-    subprocess.call(["Rscript", "./src/compute_specifs.r", str(minsup_percent), str(execution_time), path_out, file_out, str(seuil), str(early_pos4lemma)]) #Run R!
-    
+    compute_CQP._run_specifs_rscript(
+        minsup_percent,
+        execution_time,
+        path_out,
+        file_out,
+        seuil,
+        early_pos4lemma,
+    )
+    return f"{path_out}specif_{seuil}{early_pos4lemma}{execution_time}.tsv"
+
 def tri_lemma(df,seuil_banalité):
     lignes = df[df.gt(seuil_banalité).any(axis=1)].index.tolist()
     return lignes
-    
-def main(seuil, minsup_percent, path_metadata, partition_cible, seuil_banalité, early_pos4lemma, filter_specifs, dir_early_selection="", dir_lexiques="", registry_path=""):
-    """Execute early selection analysis.
-    
-    Args:
-        dir_early_selection: Chemin du dossier pour les résultats early selection
-        dir_lexiques: Chemin du dossier contenant les lexiques
-        registry_path: Chemin vers le registre CWB
-    """
-    if not dir_early_selection:
-        raise ValueError("dir_early_selection est requis pour early_selection.main().")
-    if not dir_lexiques:
-        raise ValueError("dir_lexiques est requis pour early_selection.main().")
-    if not registry_path:
-        raise ValueError("registry_path est requis pour early_selection.main().")
 
-    execution_time  = datetime.datetime.now().strftime("%Y-%m-%d_%Hh%Mmin%Ss")
-    path_out = dir_early_selection + "/"
-    path_lexique = f"{dir_lexiques}/dico_str_to_int_all_items.pk"
+def main(seuil, minsup_percent, path_metadata, partition_cible, seuil_banalité, early_pos4lemma, filter_specifs, path_out=None, path_lexique=None, registry_path=None):
+    """
+    Early selection des lemmes pour la recherche.
+
+    Args:
+        path_out: Chemin vers le dossier earlySelection (fourni par main.py)
+        path_lexique: Chemin vers le fichier dico_str_to_int_all_items.pk (fourni par main.py)
+        registry_path: Chemin vers le registry CWB (fourni par main.py)
+        partition_cible: Nom de la colonne metadata utilisee pour regrouper les textes
+    """
+    execution_time = datetime.datetime.now().strftime("%Y-%m-%d_%Hh%Mmin%Ss")
+
+    project_root = Path(__file__).resolve().parents[1]
+
+    # Utiliser les chemins fournis ou les chemins alignés sur la structure actuelle.
+    if path_out is None:
+        path_out = str(project_root / "Data" / "earlySelection")
+    if path_lexique is None:
+        path_lexique = str(project_root / "Data" / "Lexiques" / "dico_str_to_int_all_items.pk")
+    if registry_path is None:
+        raise ValueError("registry_path doit etre fourni a early_selection.main().")
+
+    # Normaliser le chemin pour qu'il se termine par /
+    if not path_out.endswith("/"):
+        path_out += "/"
+
     lexique = tools.load_pickles(path_lexique)
-    if not os.path.exists(dir_early_selection):
-        os.makedirs(dir_early_selection, exist_ok=True)
-    if early_pos4lemma==".*":
-        early_pos4lemma="allPos"
-    make_again=True
-    for file in os.listdir(dir_early_selection):
-        if file.startswith(f"{filter_specifs}_specif{seuil_banalité}_{seuil}{early_pos4lemma}") and file.endswith(".tsv"):
-                make_again=False
-                print(f"EarlySelection computing already exists with {file} \n delete it if you want to compute from scratch")
-                df = pd.read_csv(f"{dir_early_selection}/{file}", sep="\t", index_col=0, quoting=3)
-                lignes = df.index.tolist()
-                if filter_specifs==True:
-                    lignes = tri_lemma(df, seuil_banalité)
-                break
-    if make_again==True:
+
+    # Créer le dossier si nécessaire
+    if not os.path.exists(path_out):
+        os.makedirs(path_out, exist_ok=True)
+
+    safe_pos = compute_CQP.sanitize_path_component(early_pos4lemma)
+
+    make_again = True
+    for file in os.listdir(path_out):
+        if file.startswith(f"{filter_specifs}_specif{seuil_banalité}_{seuil}{safe_pos}") and file.endswith(".tsv"):
+            make_again = False
+            print(f"EarlySelection computing already exists with {file} \\n delete it if you want to compute from scratch")
+            df = pd.read_csv(f"{path_out}{file}", sep="\t", index_col=0, quoting=3)
+            lignes = df.index.tolist()
+            if filter_specifs == True:
+                lignes = tri_lemma(df, seuil_banalité)
+            break
+
+    if make_again == True:
         df_target = pd.read_csv(path_metadata, sep="\t", index_col=0)
-        df_lemma, T, dictionnaire_t= compute_early_df_lemmes(seuil, early_pos4lemma, registry_path)
+        df_lemma, T, dictionnaire_t = compute_early_df_lemmes(seuil, early_pos4lemma, registry_path)
         df_targetXlemmes = compute_CQP.textes2metadata(df_lemma, df_target, partition_cible)
-        if filter_specifs==True:
+        if filter_specifs == True:
             dictionnaire_t_result = dictionnaire_t_target(dictionnaire_t, df_target, partition_cible)
-            compute_specifs_function(df_targetXlemmes, path_out, T, dictionnaire_t_result, seuil, minsup_percent, execution_time,early_pos4lemma)
-            lignes = tri_lemma(df_lemma, seuil_banalité)
-            df_lemma.to_csv(f"{dir_early_selection}/{filter_specifs}_specif{seuil_banalité}_{seuil}{early_pos4lemma}.tsv", sep="\t")
+            specif_output_path = compute_specifs_function(
+                df_targetXlemmes,
+                path_out,
+                T,
+                dictionnaire_t_result,
+                seuil,
+                minsup_percent,
+                execution_time,
+                early_pos4lemma,
+            )
+            df_specif, lignes = _load_specif_rows(specif_output_path, seuil_banalité)
+            df_specif.to_csv(f"{path_out}{filter_specifs}_specif{seuil_banalité}_{seuil}{safe_pos}.tsv", sep="\t")
         else:
             lignes = df_lemma.index.tolist()
+
     print(lignes)
-    with open(f"{dir_early_selection}/List_{filter_specifs}_specif{seuil_banalité}_{seuil}{early_pos4lemma}.txt", "w") as f:
+    with open(f"{path_out}List_{filter_specifs}_specif{seuil_banalité}_{seuil}{safe_pos}.txt", "w") as f:
         f.write(str(lignes))
+
     liste_lemma = []
     for l in lignes:
         lemma_preformat = f'lemma_"{l}"'
         liste_lemma.append(lexique[lemma_preformat])
+
     return liste_lemma

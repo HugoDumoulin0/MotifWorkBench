@@ -21,12 +21,12 @@ def load_lexique(path_f=""):
 
 
  #### Modification du script de Jade qui présente un problème ici ###
-def make_dict_int_to_str(path_input=""):
+def make_dict_int_to_str(path_input="", path_output=""):
     if not path_input:
         raise ValueError("path_input est requis pour make_dict_int_to_str().")
     dict_1 = load_pk(path_input)
     dict_2 = {dict_1.get(k):k for k in dict_1}
-    output_path = str(Path(path_input).with_name("dico_int_to_str_all_items.pk"))
+    output_path = path_output or str(Path(path_input).with_name("dico_int_to_str_all_items.pk"))
     dump_pk(dict_2, output_path)
     return load_pk(output_path)
 
@@ -61,15 +61,15 @@ def from_int_to_str(patt, lexic_int_str):
         for itemset in patt:
             seq_str += sorted_itemset_str(itemset, lexic_int_str) + " "
         return seq_str.strip()
-    
+
 
 def from_str_to_list(patt):
-    return [{int(item) 
-            for item 
-            in itemset.replace("{", "").replace("}","").split(",")} 
-            for itemset 
+    return [{int(item)
+            for item
+            in itemset.replace("{", "").replace("}","").split(",")}
+            for itemset
             in patt.split("} {")]
- 
+
 
 if __name__ == "__main__":
 

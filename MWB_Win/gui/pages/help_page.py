@@ -1,364 +1,250 @@
 """
-Page d'aide : guide d'utilisation structuré de l'application.
+Page d'aide : centre d'aide structuré avec onglets.
 @jcharlesDS (2026)
 """
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QFont, QDesktopServices
 from PyQt6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QTabWidget,
-    QTextBrowser,
-    QVBoxLayout,
-    QWidget,
+    QVBoxLayout, QLabel, QWidget, QTabWidget, QTextBrowser
 )
+from PyQt6.QtGui import QFont
 
-from gui.widgets.base_page import BasePage, TEXT_PRIMARY, TEXT_SECONDARY, ACCENT
+from gui.widgets.base_page import BasePage, TEXT_PRIMARY, TEXT_SECONDARY
 
 
 class HelpPage(BasePage):
-    """Page d'aide structurée avec guide rapide, tutoriels, FAQ et manuel."""
+    """Page d'aide avec accès rapide, tutoriels, FAQ et manuel."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._project_root = Path(__file__).resolve().parents[2]
-        self._manual_markdown_path = self._project_root / "docs" / "user_manual.md"
         self._build_ui()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setContentsMargins(24, 20, 24, 24)
+        outer.setSpacing(18)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(scroll.Shape.NoFrame)
-        scroll.setStyleSheet("background-color: transparent;")
-
-        content = QWidget()
-        content.setStyleSheet("background-color: transparent;")
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 28, 32, 28)
-        layout.setSpacing(20)
-
-        layout.addWidget(
-            self.make_title(
-                "Aide",
-                "Repères rapides, tutoriels, FAQ et manuel d'utilisation pour travailler plus sereinement.",
-            )
-        )
+        outer.addWidget(self.make_title(
+            "Aide",
+            "Retrouvez une aide rapide, des tutoriels, une FAQ et le manuel utilisateur."
+        ))
 
         intro = QLabel(
-            "Cette page rassemble l'essentiel pour prendre en main MWB :"
-            " démarrage rapide, explications pas à pas, réponses aux questions fréquentes"
-            " et manuel consultable directement dans l'application."
+            "Cette page centralise les informations utiles pour prendre en main "
+            "MotifWorkBench, résoudre les questions fréquentes et lire le manuel sans quitter l'application."
         )
         intro.setWordWrap(True)
-        intro.setFont(QFont("Segoe UI", 10))
-        intro.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        layout.addWidget(intro)
+        intro.setFont(QFont("Segoe UI", 11))
+        intro.setStyleSheet(f"color: {TEXT_SECONDARY}; background-color: transparent;")
+        outer.addWidget(intro)
 
         tabs = QTabWidget()
         tabs.setDocumentMode(True)
-        tabs.setStyleSheet(
-            f"""
-            QTabWidget::pane {{
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
+        tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #d1d5db;
+                border-radius: 10px;
                 background: #ffffff;
-            }}
-            QTabBar::tab {{
-                background: #eef2ff;
-                color: {TEXT_PRIMARY};
+                top: -1px;
+            }
+            QTabBar::tab {
+                background: #eef2f7;
+                color: #374151;
+                border: 1px solid #d1d5db;
                 padding: 10px 16px;
-                margin-right: 4px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-            }}
-            QTabBar::tab:selected {{
+                min-width: 130px;
+                font-size: 11pt;
+            }
+            QTabBar::tab:selected {
                 background: #ffffff;
-                color: {ACCENT};
+                color: #111827;
                 font-weight: bold;
-            }}
-            """
-        )
-        tabs.addTab(self._build_quickstart_tab(), "Aide rapide")
-        tabs.addTab(self._build_tutorials_tab(), "Tutoriels")
-        tabs.addTab(self._build_faq_tab(), "FAQ")
+            }
+            QTabBar::tab:hover {
+                background: #f8fafc;
+            }
+        """)
+
+        tabs.addTab(self._build_rich_text_tab(self._quick_help_html()), "Aide rapide")
+        tabs.addTab(self._build_rich_text_tab(self._tutorials_html()), "Tutoriels")
+        tabs.addTab(self._build_rich_text_tab(self._faq_html()), "FAQ")
         tabs.addTab(self._build_manual_tab(), "Manuel")
-        layout.addWidget(tabs)
 
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
+        outer.addWidget(tabs, 1)
 
-    def _build_quickstart_tab(self) -> QWidget:
+    def _build_rich_text_tab(self, html: str) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
 
-        steps_group = self.make_group("Commencer ici")
-        steps_layout = QVBoxLayout(steps_group)
-        for title, text in [
-            (
-                "1. Préparer le corpus",
-                "Rassemblez les textes à analyser et vérifiez la cohérence des noms de fichiers, des langues et des métadonnées.",
-            ),
-            (
-                "2. Régler l'analyse",
-                "Choisissez les représentations linguistiques, les paramètres des motifs et les options statistiques adaptées à votre objectif.",
-            ),
-            (
-                "3. Lancer le traitement",
-                "Démarrez l'analyse depuis la page Analyse puis surveillez les logs, la progression et les sorties générées.",
-            ),
-            (
-                "4. Explorer les résultats",
-                "Consultez Shiny, le concordancier et l'historique pour interpréter les motifs, comparer les partitions et relancer plus vite.",
-            ),
-        ]:
-            card = QLabel(f"<b>{title}</b><br>{text}")
-            card.setWordWrap(True)
-            card.setTextFormat(Qt.TextFormat.RichText)
-            card.setStyleSheet(
-                "background-color: #f8fafc; border: 1px solid #e5e7eb; "
-                "border-radius: 8px; padding: 12px;"
-            )
-            steps_layout.addWidget(card)
-        layout.addWidget(steps_group)
-
-        workflow_group = self.make_group("Workflow conseillé")
-        workflow_layout = QVBoxLayout(workflow_group)
-        workflow = QLabel(
-            "Import du corpus → vérification des métadonnées → choix des annotations → "
-            "réglage des motifs / spécificités → lancement de l'analyse → exploration dans Shiny "
-            "et le concordancier."
-        )
-        workflow.setWordWrap(True)
-        workflow.setFont(QFont("Segoe UI", 10))
-        workflow.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        workflow_layout.addWidget(workflow)
-        layout.addWidget(workflow_group)
-
-        tips_group = self.make_group("Bonnes pratiques")
-        tips_layout = QVBoxLayout(tips_group)
-        tips = QLabel(
-            "• Commencez avec un corpus ou un sous-ensemble réduit pour valider vos réglages.\n"
-            "• Sauvegardez plusieurs profils de configuration pour comparer facilement les analyses.\n"
-            "• Utilisez les spécificités pour interpréter les écarts entre partitions.\n"
-            "• Vérifiez les logs et l'historique après chaque run pour retrouver rapidement les sorties utiles."
-        )
-        tips.setWordWrap(True)
-        tips.setFont(QFont("Segoe UI", 10))
-        tips.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        tips_layout.addWidget(tips)
-        layout.addWidget(tips_group)
-        layout.addStretch()
-        return tab
-
-    def _build_tutorials_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(16)
-
-        for title, text in [
-            (
-                "Première analyse simple",
-                "Chargez un corpus, laissez les réglages de base, lancez l'analyse puis vérifiez que les tableaux et graphiques s'ouvrent correctement.",
-            ),
-            (
-                "Analyse avec métadonnées",
-                "Ajoutez des colonnes comme id, genre, période ou auteur, puis utilisez-les pour construire des contrastes et comparer les résultats.",
-            ),
-            (
-                "Utiliser les spécificités",
-                "Activez le calcul des spécificités pour identifier les motifs sur- ou sous-représentés selon chaque partition.",
-            ),
-            (
-                "Explorer les motifs dans Shiny",
-                "Passez d'un tableau à l'autre, filtrez les résultats, affichez les tables de spécificités et observez les dimensions principales.",
-            ),
-            (
-                "Utiliser le concordancier",
-                "Sélectionnez un motif, choisissez l'affichage motif ou mots trouvés, puis vérifiez ses occurrences réelles dans le corpus.",
-            ),
-        ]:
-            group = self.make_group(title)
-            group_layout = QVBoxLayout(group)
-            label = QLabel(text)
-            label.setWordWrap(True)
-            label.setFont(QFont("Segoe UI", 10))
-            label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-            group_layout.addWidget(label)
-            layout.addWidget(group)
-
-        layout.addStretch()
-        return tab
-
-    def _build_faq_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(16)
-
-        faqs = [
-            (
-                "Pourquoi Shiny est vide ou incomplet ?",
-                "Vérifiez qu'une analyse complète est terminée, que les fichiers TSV existent bien dans les résultats et que le dernier export Shiny pointe vers des chemins valides.",
-            ),
-            (
-                "Pourquoi les spécificités ne s'affichent pas ?",
-                "Assurez-vous d'avoir activé l'option de calcul des spécificités, puis vérifiez que les fichiers TSV ont bien été générés dans le dossier Specifs.",
-            ),
-            (
-                "Que signifie minsup ?",
-                "Le support minimal correspond au pourcentage minimal de séquences dans lesquelles un motif doit apparaître pour être retenu.",
-            ),
-            (
-                "Motif ou mots trouvés : quelle différence ?",
-                "Le motif est une représentation abstraite fondée sur les annotations ; les mots trouvés montrent les réalisations observées en contexte dans le concordancier.",
-            ),
-            (
-                "Pourquoi le registry CWB est introuvable ?",
-                "L'analyse doit avoir construit le corpus CWB. Si le chemin n'existe plus ou si le corpus a été déplacé, relancez une analyse complète.",
-            ),
-            (
-                "Où se trouvent les résultats ?",
-                "Les sorties sont principalement stockées dans les dossiers d'analyse, avec des sous-dossiers pour Patterns_results, Specifs, Clustering_results et logs.",
-            ),
-        ]
-
-        for question, answer in faqs:
-            group = self.make_group(question)
-            group_layout = QVBoxLayout(group)
-            label = QLabel(answer)
-            label.setWordWrap(True)
-            label.setFont(QFont("Segoe UI", 10))
-            label.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-            group_layout.addWidget(label)
-            layout.addWidget(group)
-
-        layout.addStretch()
+        browser = self._make_browser()
+        browser.setHtml(html)
+        layout.addWidget(browser)
         return tab
 
     def _build_manual_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
 
-        manual_group = self.make_group("Manuel d'utilisation")
-        manual_layout = QVBoxLayout(manual_group)
-
-        description = QLabel(
-            "Le manuel est consultable directement ci-dessous. "
+        info = QLabel(
+            "Le contenu ci-dessous est chargé directement depuis `docs/user_manual.md`."
         )
-        description.setWordWrap(True)
-        description.setFont(QFont("Segoe UI", 10))
-        description.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        manual_layout.addWidget(description)
+        info.setWordWrap(True)
+        info.setFont(QFont("Segoe UI", 10))
+        info.setStyleSheet(f"color: {TEXT_SECONDARY}; background-color: transparent; font-style: italic;")
+        layout.addWidget(info)
 
-        button_row = QHBoxLayout()
-        button_row.setSpacing(8)
+        browser = self._make_browser()
+        manual_path = self._project_root / "docs" / "user_manual.md"
+        if manual_path.exists():
+            try:
+                browser.setMarkdown(manual_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                browser.setPlainText(
+                    f"Impossible de lire le manuel : {exc}\n\n"
+                    f"Fichier attendu : {manual_path}"
+                )
+        else:
+            browser.setPlainText(f"Fichier manuel introuvable : {manual_path}")
 
-        open_manual_btn = QPushButton("Ouvrir le fichier .md")
-        open_manual_btn.clicked.connect(self._open_manual_resource)
-        open_manual_btn.setStyleSheet(self._action_button_style())
-        button_row.addWidget(open_manual_btn)
+        layout.addWidget(browser)
+        return tab
 
-        open_docs_btn = QPushButton("Ouvrir le dossier docs")
-        open_docs_btn.clicked.connect(self._open_docs_folder)
-        open_docs_btn.setStyleSheet(self._secondary_button_style())
-        button_row.addWidget(open_docs_btn)
-        button_row.addStretch()
-        manual_layout.addLayout(button_row)
-
-        self._manual_status = QLabel()
-        self._manual_status.setWordWrap(True)
-        self._manual_status.setFont(QFont("Segoe UI", 9))
-        self._manual_status.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; background-color: transparent; font-style: italic;"
-        )
-        manual_layout.addWidget(self._manual_status)
-
-        self._manual_browser = QTextBrowser()
-        self._manual_browser.setOpenExternalLinks(True)
-        self._manual_browser.setMinimumHeight(420)
-        self._manual_browser.setStyleSheet(
-            f"""
+    def _make_browser(self) -> QTextBrowser:
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setReadOnly(True)
+        browser.setStyleSheet(f"""
             QTextBrowser {{
                 background-color: #ffffff;
                 color: {TEXT_PRIMARY};
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
-                padding: 12px;
-                font-size: 10pt;
-            }}
-            """
-        )
-        manual_layout.addWidget(self._manual_browser)
-
-        self._load_manual_content()
-
-        layout.addWidget(manual_group)
-        layout.addStretch()
-        return tab
-
-    def _load_manual_content(self):
-        if self._manual_markdown_path.exists():
-            content = self._manual_markdown_path.read_text(encoding="utf-8", errors="ignore")
-            self._manual_browser.setMarkdown(content)
-            self._manual_status.setText(
-                f"Source affichée : {self._manual_markdown_path.name}"
-            )
-            return
-
-        self._manual_browser.setPlainText(
-            "Aucun manuel n'a encore été trouvé dans le dossier docs.\n\n"
-            "Ajoutez un fichier `docs/user_manual.md` pour l'afficher ici."
-        )
-        self._manual_status.setText("Aucun manuel local détecté pour le moment.")
-
-    def _open_manual_resource(self):
-        target = self._manual_markdown_path
-        if target.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
-
-    def _open_docs_folder(self):
-        docs_dir = self._project_root / "docs"
-        docs_dir.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(docs_dir)))
-
-    def _action_button_style(self) -> str:
-        return f"""
-            QPushButton {{
-                background-color: {ACCENT};
-                color: #ffffff;
                 border: none;
-                border-radius: 6px;
-                padding: 8px 14px;
+                padding: 10px;
+                font-size: 11pt;
+                line-height: 1.45;
             }}
-            QPushButton:hover {{
-                background-color: #4a4a6a;
-            }}
+        """)
+        return browser
+
+    def _quick_help_html(self) -> str:
+        return """
+        <h2 style="color:#111827;">Aide rapide</h2>
+        <p style="color:#4b5563;">
+        Cette vue sert à retrouver rapidement le parcours conseillé sans lire toute la documentation.
+        </p>
+
+        <h3 style="color:#1f2937;">Parcours recommandé</h3>
+        <ol>
+          <li>Ouvrez <b>Réglages</b> pour choisir le corpus et les paramètres d'analyse.</li>
+          <li>Vérifiez les métadonnées avec l'assistant si nécessaire.</li>
+          <li>Appliquez la configuration, puis lancez l'analyse dans <b>Analyse</b>.</li>
+          <li>Consultez <b>Résultats</b> pour les tableaux et visualisations Shiny.</li>
+          <li>Utilisez le <b>Concordancier</b> pour relire les motifs en contexte.</li>
+          <li>Contrôlez <b>Historique</b> pour suivre les exécutions récentes.</li>
+        </ol>
+
+        <h3 style="color:#1f2937;">Avant un premier test</h3>
+        <ul>
+          <li>Commencez avec un petit corpus ou un sous-corpus.</li>
+          <li>Gardez des paramètres simples : peu d'attributs, un minsup modéré, peu d'options avancées.</li>
+          <li>Vérifiez que le corpus et les métadonnées sont cohérents avant de lancer une analyse longue.</li>
+        </ul>
+
+        <h3 style="color:#1f2937;">Repères utiles</h3>
+        <ul>
+          <li><b>Réglages</b> : préparation du corpus et configuration de l'analyse.</li>
+          <li><b>Analyse</b> : exécution et suivi des logs.</li>
+          <li><b>Résultats</b> : tableaux, AFC, clustering, spécificités.</li>
+          <li><b>Concordancier</b> : vérification qualitative des occurrences.</li>
+        </ul>
         """
 
-    def _secondary_button_style(self) -> str:
-        return f"""
-            QPushButton {{
-                background-color: #eef2ff;
-                color: {TEXT_PRIMARY};
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 8px 14px;
-            }}
-            QPushButton:hover {{
-                background-color: #e0e7ff;
-            }}
+    def _tutorials_html(self) -> str:
+        return """
+        <h2 style="color:#111827;">Tutoriels</h2>
+        <p style="color:#4b5563;">
+        Ces mini-guides décrivent des usages typiques de l'application.
+        </p>
+
+        <h3 style="color:#1f2937;">Tutoriel 1 : lancer une première analyse</h3>
+        <ol>
+          <li>Allez dans <b>Réglages</b>.</li>
+          <li>Sélectionnez un corpus brut ou préparé.</li>
+          <li>Choisissez un outil d'annotation et gardez des paramètres simples.</li>
+          <li>Appliquez la configuration.</li>
+          <li>Ouvrez <b>Analyse</b> puis cliquez sur <b>Lancer</b>.</li>
+          <li>Attendez la fin complète avant d'ouvrir les résultats.</li>
+        </ol>
+
+        <h3 style="color:#1f2937;">Tutoriel 2 : ajouter ou corriger des métadonnées</h3>
+        <ol>
+          <li>Dans <b>Réglages</b>, ouvrez l'assistant de métadonnées.</li>
+          <li>Choisissez le corpus concerné.</li>
+          <li>Ajoutez les colonnes utiles.</li>
+          <li>Utilisez le remplissage par lot ou la copie depuis la ligne précédente si besoin.</li>
+          <li>Vérifiez la validation finale avant d'enregistrer.</li>
+        </ol>
+
+        <h3 style="color:#1f2937;">Tutoriel 3 : explorer un motif dans le concordancier</h3>
+        <ol>
+          <li>Terminez une analyse contenant des motifs.</li>
+          <li>Ouvrez le <b>Concordancier</b>.</li>
+          <li>Passez en mode <b>Motifs enregistrés</b>.</li>
+          <li>Sélectionnez un motif dans la liste, puis lancez la recherche.</li>
+          <li>Changez l'affichage entre <b>Motifs</b> et <b>Mots correspondants</b> selon votre besoin.</li>
+        </ol>
+
+        <h3 style="color:#1f2937;">Tutoriel 4 : lire les spécificités</h3>
+        <ol>
+          <li>Activez les spécificités dans les réglages d'analyse.</li>
+          <li>Choisissez une métadonnée contrastive pertinente, par exemple <code>genre</code>.</li>
+          <li>Lancez l'analyse.</li>
+          <li>Dans <b>Résultats</b>, ouvrez l'onglet <b>Specifs</b>.</li>
+          <li>Basculez entre les tables disponibles pour comparer les partitions.</li>
+        </ol>
+        """
+
+    def _faq_html(self) -> str:
+        return """
+        <h2 style="color:#111827;">FAQ</h2>
+
+        <h3 style="color:#1f2937;">Je n'obtiens aucun résultat, que vérifier ?</h3>
+        <p>
+        Vérifiez d'abord le <code>minsup</code>, les gaps, les attributs activés, le corpus choisi et la cohérence des fichiers d'entrée.
+        </p>
+
+        <h3 style="color:#1f2937;">Le GPU n'est pas détecté ou semble plus lent que prévu.</h3>
+        <p>
+        Vérifiez la disponibilité réelle du GPU, la compatibilité des bibliothèques installées et comparez les temps sur un corpus test avant de généraliser.
+        </p>
+
+        <h3 style="color:#1f2937;">Où retrouver les sorties d'une analyse ?</h3>
+        <p>
+        Les éléments importants se trouvent surtout dans <code>Data/analyses</code>, les dossiers <code>Patterns_results</code>, et les fichiers du dossier <code>logs</code>.
+        </p>
+
+        <h3 style="color:#1f2937;">Pourquoi le concordancier n'affiche pas ce que j'attends ?</h3>
+        <p>
+        Vérifiez le mode de recherche, le registry utilisé, le motif sélectionné et le type d'affichage choisi dans la page du concordancier.
+        </p>
+
+        <h3 style="color:#1f2937;">Pourquoi Shiny n'affiche rien ?</h3>
+        <p>
+        Vérifiez que l'analyse est terminée, que les TSV existent bien et que le dernier jeu de résultats chargé correspond à l'analyse attendue.
+        </p>
+
+        <h3 style="color:#1f2937;">À quoi sert le clustering interne ?</h3>
+        <p>
+        Il sert à fusionner des motifs proches pour réduire la redondance et rendre les tableaux plus lisibles.
+        </p>
+
+        <h3 style="color:#1f2937;">Puis-je travailler avec un corpus déjà annoté ?</h3>
+        <p>
+        Oui, selon le type d'entrée choisi dans les paramètres de l'application, vous pouvez utiliser des fichiers <code>.conllu</code> ou une archive préparée.
+        </p>
         """

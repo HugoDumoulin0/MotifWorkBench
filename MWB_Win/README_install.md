@@ -17,3 +17,11 @@
 6. Installer les dépendances (pip install -r "requirements.txt") [vous installe obligatoirement Torch CPU]
 7. Lancer dans le terminal (après avoir activé votre environnement virtuel) : `python run_gui.py`
 8. Vous pouvez maintenant utiliser l'outil !
+
+## Mise à niveau
+
+Après remplacement du code, relancer `install_and_run_windows.bat` pour mettre les dépendances à jour. L'installation conserve le choix de PyTorch CPU/CUDA et les exécutables natifs dans `bin_win`.
+
+Cette version reprend les fonctions macOS : choix ACP/AFC dans Shiny, réutilisation vérifiée des analyses, sélection directe de `metadata.tsv`, navigation dans les résultats précédents et export des archives préparées.
+
+Les anciens profils Windows sont convertis à la lecture. Les anciens résultats restent consultables ; une analyse sans les nouveaux fichiers de cache est recalculée lors de son prochain lancement.

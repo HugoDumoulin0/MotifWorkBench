@@ -12,7 +12,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from cwb_backend import local_binary, local_cwb_available, local_cwb_env, prepare_registry_variant
+from cwb_backend import (
+    local_binary, local_cwb_available, local_cwb_env, prepare_registry_variant,
+    project_root, force_docker_cwb, record_backend_fallback,
+)
 
 CWB_BUILD_LOG_VERSION = "20260605-local-cwb-main-registry"
 
@@ -62,7 +65,7 @@ def _docker_user_args() -> list[str]:
 def main(dir_textes_vrt="", dir_cwb_corpus=""):
     """
     Encode et indexe un corpus pour CWB.
-    
+
     Args:
         dir_textes_vrt: Chemin du dossier contenant merged.vrt
         dir_cwb_corpus: Chemin du dossier pour le corpus CWB (data + registry)
@@ -76,27 +79,27 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
     vrt_file = f"{dir_textes_vrt}/merged.vrt"
     registry_dir = f"{dir_cwb_corpus}/registry"
     data_merged_dir = f"{dir_cwb_corpus}/data/merged"
-    
+
     # Convertir en chemins absolus et créer les répertoires
-    cwd = Path(os.getcwd()).resolve()
+    cwd = project_root().resolve()
     abs_vrt = Path(vrt_file).resolve()
     abs_cwb_corpus = Path(dir_cwb_corpus).resolve()
     abs_registry = Path(registry_dir).resolve()
     abs_data_merged = Path(data_merged_dir).resolve()
-    
+
     _reset_cwb_output_dirs(abs_cwb_corpus)
     _ensure_cwb_output_dirs(abs_data_merged, abs_registry)
-    
+
     # Convertir en chemins relatifs au CWD pour Docker
     rel_vrt = abs_vrt.relative_to(cwd)
     rel_data_merged = abs_data_merged.relative_to(cwd)
     rel_registry = abs_registry.relative_to(cwd)
-    
+
     print(f"CWB encoding of corpus from {abs_vrt}...")
     print(f"  -> CWB build log version: {CWB_BUILD_LOG_VERSION}")
     print(f"  -> Registry: {abs_registry}")
     print(f"  -> Data: {abs_data_merged}")
-    
+
     common_encode_args = [
         "-c", "utf8",
         "-xsB",
@@ -111,7 +114,7 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
     registry_file = abs_registry / "merged"
 
     local_encode_error = None
-    cwb_local_available = local_cwb_available()
+    cwb_local_available = local_cwb_available() and not force_docker_cwb()
     if cwb_local_available:
         try:
             local_encode_bin = local_binary("cwb-encode") or "cwb-encode"
@@ -134,6 +137,7 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                     check=True,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                 )
             except subprocess.CalledProcessError as exc:
                 stderr_text = exc.stderr or ""
@@ -150,16 +154,18 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                         check=True,
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
                     )
                 else:
                     raise
             print("  -> Encodage CWB local reussi")
-        except subprocess.CalledProcessError as exc:
+        except (OSError, subprocess.CalledProcessError) as exc:
             local_encode_error = exc
+            record_backend_fallback()
             print(f"  -> CWD local: {cwd}")
             print(f"  -> Data local is_dir: {abs_data_merged.is_dir()}")
             print(f"  -> Registry local is_dir: {abs_registry.is_dir()}")
-            print(f"  -> Echec CWB local, bascule sur Docker: {exc.stderr or exc}")
+            print(f"  -> Echec CWB local, bascule sur Docker: {getattr(exc, 'stderr', '') or exc}")
     else:
         print("  -> CWB local indisponible, backend Docker utilise pour l'encodage")
 
@@ -172,21 +178,18 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
             "-w", "/workspace",
             "motifworkbench-cwb",
             "cwb-encode",
-            "-f", str(rel_vrt),
-            "-d", f"{rel_data_merged}/",
-            "-R", str(rel_registry / "merged"),
+            "-f", rel_vrt.as_posix(),
+            "-d", f"{rel_data_merged.as_posix()}/",
+            "-R", (rel_registry / "merged").as_posix(),
             *common_encode_args,
         ]
-        result_encode = os.system(" ".join(cmd_encode))
-        if result_encode != 0:
-            print(f"Erreur lors de l'encodage CWB (code: {result_encode})")
-            return
+        subprocess.run(cmd_encode, check=True, capture_output=True, text=True, encoding="utf-8")
         print("  -> Encodage CWB via Docker reussi")
 
     print(f"CWB indexing of corpus in {abs_registry}...")
     local_makeall_error = None
     local_makeall_success = False
-    if cwb_local_available:
+    if cwb_local_available and local_encode_error is None:
         try:
             local_makeall_bin = local_binary("cwb-makeall") or "cwb-makeall"
             print("  -> Backend CWB local utilise pour l'indexation")
@@ -198,16 +201,18 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             print("  -> Indexation CWB locale reussie")
             local_makeall_success = True
-        except subprocess.CalledProcessError as exc:
+        except (OSError, subprocess.CalledProcessError) as exc:
             local_makeall_error = exc
-            print(f"  -> Echec cwb-makeall local, bascule sur Docker: {exc.stderr or exc}")
+            record_backend_fallback()
+            print(f"  -> Echec cwb-makeall local, bascule sur Docker: {getattr(exc, 'stderr', '') or exc}")
     else:
         print("  -> CWB local indisponible, backend Docker utilise pour l'indexation")
 
-    if not cwb_local_available or local_makeall_error is not None:
+    if not cwb_local_available or local_encode_error is not None or local_makeall_error is not None:
         print("  -> Backend Docker utilise pour l'indexation")
         docker_registry_dir = Path(prepare_registry_variant(str(abs_registry), "docker"))
         rel_registry_for_docker = docker_registry_dir.relative_to(cwd)
@@ -218,14 +223,11 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
             "-w", "/workspace",
             "motifworkbench-cwb",
             "cwb-makeall",
-            "-r", str(rel_registry_for_docker),
+            "-r", rel_registry_for_docker.as_posix(),
             "-V", "merged"
         ]
-        result_makeall = os.system(" ".join(cmd_makeall))
-        if result_makeall != 0:
-            print(f"Erreur lors de l'indexation CWB (code: {result_makeall})")
-        else:
-            print("  -> Indexation CWB via Docker reussie")
+        subprocess.run(cmd_makeall, check=True, capture_output=True, text=True, encoding="utf-8")
+        print("  -> Indexation CWB via Docker reussie")
     elif local_encode_error is None and local_makeall_success:
         _cleanup_registry_variants(abs_cwb_corpus)
 
@@ -238,4 +240,4 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
 #et SURTOUT
 #cpan
 #install CWB::CQP
- 
+

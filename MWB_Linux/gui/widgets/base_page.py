@@ -50,7 +50,9 @@ def group_stylesheet() -> str:
         "}"
         f"QGroupBox QLabel {{ color: {TEXT_PRIMARY}; background-color: transparent; }}"
         f"QGroupBox QCheckBox {{ color: {TEXT_PRIMARY}; background-color: transparent; }}"
-        f"QGroupBox QComboBox {{ color: {TEXT_PRIMARY}; }}"
+        f"QGroupBox QComboBox {{ color: {TEXT_PRIMARY}; background-color: {CARD_BG}; border: 1px solid #d1d5db; border-radius: 6px; padding: 6px 10px; selection-background-color: #e5e7eb; selection-color: {TEXT_PRIMARY}; }}"
+        f"QGroupBox QComboBox QAbstractItemView {{ color: {TEXT_PRIMARY}; background-color: {CARD_BG}; selection-background-color: #e5e7eb; selection-color: {TEXT_PRIMARY}; border: 1px solid #d1d5db; }}"
+        "QGroupBox QComboBox::drop-down { border: none; }"
         f"QGroupBox QSpinBox {{ color: {TEXT_PRIMARY}; }}"
         f"QGroupBox QLineEdit {{ color: {TEXT_PRIMARY}; }}"
     )
@@ -60,11 +62,11 @@ class BasePage(QWidget):
     Classe de base pour les pages de l'application.
     Applique les styles communs et fournit des utilitaires pour la mise en page.
     """
-    
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setStyleSheet(page_stylesheet())
-    
+
     # Utilitaires
     def make_title(self, text: str, subtitle: str = "") -> QWidget:
         """Retourne un bloc titre + sous-titre optionnel."""
@@ -73,20 +75,20 @@ class BasePage(QWidget):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 8)
         layout.setSpacing(2)
-        
+
         lbl = QLabel(text)
-        lbl.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
+        lbl.setFont(QFont("Sans Serif", 18, QFont.Weight.Bold))
         lbl.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
         layout.addWidget(lbl)
-        
+
         if subtitle:
             sub = QLabel(subtitle)
-            sub.setFont(QFont("Segoe UI", 10))
+            sub.setFont(QFont("Sans Serif", 10))
             sub.setStyleSheet(f"color: {TEXT_SECONDARY}; background-color: transparent;")
             layout.addWidget(sub)
-        
+
         return container
-    
+
     def make_group(self, title: str) -> QGroupBox:
         """Retourne un QGroupBox stylisé avec le style carte."""
         box = QGroupBox(title)

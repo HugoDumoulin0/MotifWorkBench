@@ -12,10 +12,41 @@ import subprocess
 from pathlib import Path
 
 _logged_local_failures: set[tuple[str, tuple[str, ...]]] = set()
+_unexpected_fallback = False
+
+
+def reset_backend_usage():
+    global _unexpected_fallback
+    _unexpected_fallback = False
+
+
+def had_unexpected_fallback():
+    return _unexpected_fallback
+
+
+def record_backend_fallback():
+    global _unexpected_fallback
+    _unexpected_fallback = True
 
 
 def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def _candidate_binary_names(name: str) -> list[str]:
+    names = [name]
+    if os.name == "nt" and not name.lower().endswith(".exe"):
+        names.insert(0, f"{name}.exe")
+    return names
+
+
+def _project_binary_dirs() -> list[Path]:
+    root = project_root()
+    dirs: list[Path] = []
+    if os.name == "nt":
+        dirs.append(root / "bin_win")
+    dirs.append(root / "bin")
+    return dirs
 
 
 def docker_user_args() -> list[str]:
@@ -38,14 +69,17 @@ def _is_project_docker_wrapper(path: Path) -> bool:
 
 def local_binary(name: str) -> str | None:
     """Retourne un vrai binaire local, en ignorant les wrappers Docker du projet."""
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
+    search_dirs = [str(path) for path in _project_binary_dirs()]
+    search_dirs.extend(os.environ.get("PATH", "").split(os.pathsep))
+    for directory in search_dirs:
         if not directory:
             continue
-        candidate = Path(directory) / name
-        if candidate.exists() and os.access(candidate, os.X_OK):
-            if _is_project_docker_wrapper(candidate):
-                continue
-            return str(candidate)
+        for candidate_name in _candidate_binary_names(name):
+            candidate = Path(directory) / candidate_name
+            if candidate.exists() and os.access(candidate, os.X_OK):
+                if _is_project_docker_wrapper(candidate):
+                    continue
+                return str(candidate)
     return None
 
 
@@ -53,13 +87,18 @@ def local_cwb_env() -> dict[str, str]:
     """Environnement PATH filtré pour éviter les wrappers Docker en mode local."""
     env = os.environ.copy()
     safe_dirs: list[str] = []
-    for directory in env.get("PATH", "").split(os.pathsep):
+    for directory in [str(path) for path in _project_binary_dirs()] + env.get("PATH", "").split(os.pathsep):
         if not directory:
             continue
         dir_path = Path(directory)
-        if any(_is_project_docker_wrapper(dir_path / name) for name in ("cwb-encode", "cwb-makeall", "cqp")):
+        if any(
+            _is_project_docker_wrapper(dir_path / candidate_name)
+            for name in ("cwb-encode", "cwb-makeall", "cqp")
+            for candidate_name in _candidate_binary_names(name)
+        ):
             continue
-        safe_dirs.append(directory)
+        if directory not in safe_dirs:
+            safe_dirs.append(directory)
     env["PATH"] = os.pathsep.join(safe_dirs)
     return env
 
@@ -110,6 +149,12 @@ def prepare_registry_variant(
     root = project_root().resolve()
     updated_lines: list[str] = []
 
+    def _format_registry_path(path_value: Path, target_mode: str) -> str:
+        normalized = path_value.as_posix()
+        if target_mode == "local" and os.name == "nt":
+            normalized = normalized.replace("//", "/")
+        return f'"{normalized}"'
+
     for line in lines:
         if line.startswith("HOME ") or line.startswith("INFO "):
             key, value = line.split(None, 1)
@@ -117,13 +162,13 @@ def prepare_registry_variant(
             path_value = Path(clean_value)
             absolute_value = path_value if path_value.is_absolute() else (root / path_value).resolve()
             if mode == "local":
-                updated_lines.append(f"{key} {absolute_value}")
+                updated_lines.append(f"{key} {_format_registry_path(absolute_value, mode)}")
             else:
                 try:
                     docker_value = absolute_value.relative_to(root)
                 except ValueError:
                     docker_value = path_value
-                updated_lines.append(f"{key} {docker_value}")
+                updated_lines.append(f"{key} {_format_registry_path(docker_value, mode)}")
             continue
         updated_lines.append(line)
 
@@ -210,7 +255,7 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
 
     try:
         rel_registry = abs_registry.relative_to(abs_root)
-        registry_arg = str(rel_registry)
+        registry_arg = rel_registry.as_posix()
     except ValueError:
         registry_arg = registry_path
 
@@ -226,6 +271,14 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
     ]
 
 
+def _run_local_perl_command(command, **kwargs):
+    try:
+        return subprocess.run(command, **kwargs)
+    except OSError as error:
+        # A missing native DLL or an unavailable Perl must still allow Docker.
+        return subprocess.CompletedProcess(command, 1, "", str(error))
+
+
 def run_perl_cqp_script(
     script_rel: str,
     script_args: list[str],
@@ -236,6 +289,8 @@ def run_perl_cqp_script(
     Lance un script Perl qui interroge CQP.
     Essaie d'abord le local, puis Docker en fallback.
     """
+    if not registry_path:
+        raise ValueError("registry_path est requis pour interroger CWB.")
     root = project_root()
     script_path = root / script_rel
     env = local_cwb_env()
@@ -246,16 +301,17 @@ def run_perl_cqp_script(
     local_error: subprocess.CompletedProcess | None = None
     if force_docker_cwb():
         print(f"[CWB] Docker forcé pour ce run, backend Docker utilise pour {script_rel}")
-    elif local_cqp_available():
+    elif local_cwb_available():
         print(f"[CWB] Backend local utilise pour {script_rel}")
         print(f"[CWB] Registry local: {local_registry}")
         local_cmd = ["perl", str(script_path), *script_args]
-        local_result = subprocess.run(
+        local_result = _run_local_perl_command(
             local_cmd,
             cwd=str(root),
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=timeout,
         )
         if local_result.returncode != 0 or _has_cqp_runtime_error(local_result):
@@ -264,18 +320,20 @@ def run_perl_cqp_script(
                 local_registry = prepare_registry_variant(resolved_registry, "local")
                 env["CORPUS_REGISTRY_PATH"] = local_registry
                 print(f"[CWB] Registry local regenere: {local_registry}")
-                local_result = subprocess.run(
+                local_result = _run_local_perl_command(
                     local_cmd,
                     cwd=str(root),
                     env=env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=timeout,
                 )
         if local_result.returncode == 0 and not _has_cqp_runtime_error(local_result):
             print(f"[CWB] Execution locale reussie pour {script_rel}")
             return local_result
         local_error = local_result
+        record_backend_fallback()
         _log_local_failure_details(script_rel, script_args, local_result)
         print(f"[CWB] Echec local pour {script_rel}, bascule sur Docker...")
     else:
@@ -287,6 +345,7 @@ def run_perl_cqp_script(
         docker_cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=timeout,
     )
 

@@ -12,6 +12,21 @@ import subprocess
 from pathlib import Path
 
 _logged_local_failures: set[tuple[str, tuple[str, ...]]] = set()
+_unexpected_fallback = False
+
+
+def reset_backend_usage():
+    global _unexpected_fallback
+    _unexpected_fallback = False
+
+
+def had_unexpected_fallback():
+    return _unexpected_fallback
+
+
+def record_backend_fallback():
+    global _unexpected_fallback
+    _unexpected_fallback = True
 
 
 def project_root() -> Path:
@@ -240,7 +255,7 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
 
     try:
         rel_registry = abs_registry.relative_to(abs_root)
-        registry_arg = str(rel_registry)
+        registry_arg = rel_registry.as_posix()
     except ValueError:
         registry_arg = registry_path
 
@@ -256,6 +271,14 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
     ]
 
 
+def _run_local_perl_command(command, **kwargs):
+    try:
+        return subprocess.run(command, **kwargs)
+    except OSError as error:
+        # A missing native DLL or an unavailable Perl must still allow Docker.
+        return subprocess.CompletedProcess(command, 1, "", str(error))
+
+
 def run_perl_cqp_script(
     script_rel: str,
     script_args: list[str],
@@ -266,6 +289,8 @@ def run_perl_cqp_script(
     Lance un script Perl qui interroge CQP.
     Essaie d'abord le local, puis Docker en fallback.
     """
+    if not registry_path:
+        raise ValueError("registry_path est requis pour interroger CWB.")
     root = project_root()
     script_path = root / script_rel
     env = local_cwb_env()
@@ -276,16 +301,17 @@ def run_perl_cqp_script(
     local_error: subprocess.CompletedProcess | None = None
     if force_docker_cwb():
         print(f"[CWB] Docker forcé pour ce run, backend Docker utilise pour {script_rel}")
-    elif local_cqp_available():
+    elif local_cwb_available():
         print(f"[CWB] Backend local utilise pour {script_rel}")
         print(f"[CWB] Registry local: {local_registry}")
         local_cmd = ["perl", str(script_path), *script_args]
-        local_result = subprocess.run(
+        local_result = _run_local_perl_command(
             local_cmd,
             cwd=str(root),
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=timeout,
         )
         if local_result.returncode != 0 or _has_cqp_runtime_error(local_result):
@@ -294,18 +320,20 @@ def run_perl_cqp_script(
                 local_registry = prepare_registry_variant(resolved_registry, "local")
                 env["CORPUS_REGISTRY_PATH"] = local_registry
                 print(f"[CWB] Registry local regenere: {local_registry}")
-                local_result = subprocess.run(
+                local_result = _run_local_perl_command(
                     local_cmd,
                     cwd=str(root),
                     env=env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=timeout,
                 )
         if local_result.returncode == 0 and not _has_cqp_runtime_error(local_result):
             print(f"[CWB] Execution locale reussie pour {script_rel}")
             return local_result
         local_error = local_result
+        record_backend_fallback()
         _log_local_failure_details(script_rel, script_args, local_result)
         print(f"[CWB] Echec local pour {script_rel}, bascule sur Docker...")
     else:
@@ -317,6 +345,7 @@ def run_perl_cqp_script(
         docker_cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=timeout,
     )
 

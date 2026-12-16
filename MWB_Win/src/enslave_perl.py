@@ -8,12 +8,22 @@ Essaie d'abord le CWB local, puis Docker en fallback.
 from __future__ import annotations
 
 import re
+import os
+import json
+from pathlib import Path
 
-from cwb_backend import run_perl_cqp_script
+from cwb_backend import run_perl_cqp_script, _has_cqp_runtime_error
 
 
 def _run_script(script_rel: str, args: list[str], registry_path: str, timeout: int = 60):
-    return run_perl_cqp_script(script_rel, args, registry_path=registry_path, timeout=timeout)
+    registry_path = registry_path or os.environ.get("CORPUS_REGISTRY_PATH", "")
+    if not registry_path:
+        raise ValueError("CORPUS_REGISTRY_PATH est requis pour interroger le corpus CWB.")
+    result = run_perl_cqp_script(script_rel, args, registry_path=registry_path, timeout=timeout)
+    if result.returncode or _has_cqp_runtime_error(result):
+        details = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"Échec de la requête CQP ({script_rel}) : {details}")
+    return result
 
 
 def _extract_count_from_line(line: str) -> tuple[str, int] | None:
@@ -125,9 +135,9 @@ def cqp_index_property(property, registry_path=""):
     output_lines = result.stdout.splitlines()
     liste_property = []
     for line in output_lines:
-        parsed = _extract_count_from_line(line)
-        if parsed:
-            liste_property.append(parsed[0])
+        item = _extract_count_item_line(line)
+        if item:
+            liste_property.append(item)
     return liste_property
 
 
@@ -154,7 +164,19 @@ def cqp_index_pos(registry_path=""):
     output_lines = result.stdout.splitlines()
     liste_pos = []
     for line in output_lines:
-        parsed = _extract_count_from_line(line)
-        if parsed:
-            liste_pos.append(parsed[0])
+        item = _extract_count_item_line(line)
+        if item:
+            liste_pos.append(item)
     return liste_pos
+
+
+def save_text_sizes(json_path="./Patterns_results/text_sizes.json", registry_path=""):
+    """Store validated token counts for PCA, retaining native/Docker CQP parsing."""
+    total, sizes = cqp_general(registry_path)
+    total = int(total)
+    if not sizes or sum(sizes.values()) != total:
+        raise RuntimeError(f"Tailles CWB incohérentes : somme des textes {sum(sizes.values())}, taille du corpus {total}.")
+    path = Path(json_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"total": total, "texts": sizes}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return total, sizes

@@ -4,6 +4,7 @@ Résumé du projet et accès rapide aux fonctionnalités principales.
 @jcharlesDS (2026)
 """
 
+import os
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QWidget, QSizePolicy
@@ -20,32 +21,32 @@ class HomePage(BasePage):
     Page d'accueil de l'application.
     Statut du projet, GPU, accès rapides...
     """
-    
+
     # Signaux pour demander une navigation vers une autre page
     navigate_to = pyqtSignal(str)  # Nom de la page cible
-    
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._build_ui()
         self._refresh_status()
-        
+
     # Construction
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(scroll.Shape.NoFrame)
         scroll.setStyleSheet("background-color: transparent;")
-        
+
         content = QWidget()
         content.setStyleSheet("background-color: transparent;")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(20)
-        
+
         # Titre
         layout.addWidget(self.make_title(
             "Bienvenue sur MotifWorkBench",
@@ -55,18 +56,18 @@ class HomePage(BasePage):
         # Statut du projet + Accès rapide
         row = QHBoxLayout()
         row.setSpacing(16)
-        
+
         self._status_group = self.make_group("Statut du projet")
         self._status_layout = QVBoxLayout()
         self._status_layout.setSpacing(8)
         self._status_group.setLayout(self._status_layout)
         row.addWidget(self._status_group, stretch=3)
-        
+
         quick = self.make_group("Accès rapide")
         quick_layout = QVBoxLayout(quick)
         quick_layout.setSpacing(8)
         for label, target in [
-            ("Configuration", "Configuration"),
+            ("Réglages de l'analyse", "Réglages"),
             ("Lancer l'analyse", "Analyse"),
             ("Historique", "Historique"),
             ("Concordancier", "Concordancier"),
@@ -76,9 +77,9 @@ class HomePage(BasePage):
             quick_layout.addWidget(btn)
         quick_layout.addStretch()
         row.addWidget(quick, stretch=2)
-        
+
         layout.addLayout(row)
-        
+
         # Description
         desc_group = self.make_group("À propos")
         desc_layout = QVBoxLayout(desc_group)
@@ -92,19 +93,19 @@ class HomePage(BasePage):
         )
         desc_lbl.setWordWrap(True)
         desc_lbl.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        desc_lbl.setFont(QFont("Segoe UI", 10))
+        desc_lbl.setFont(QFont("Sans Serif", 11))
         desc_layout.addWidget(desc_lbl)
         layout.addWidget(desc_group)
-        
+
         layout.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll)
-    
+
     def _action_btn(self, text: str) -> QPushButton:
         btn = QPushButton(text)
         btn.setMinimumHeight(38)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFont(QFont("Segoe UI", 10))
+        btn.setFont(QFont("Sans Serif", 11))
         btn.setStyleSheet(f"""
             QPushButton {{
                 background-color: {ACCENT};
@@ -122,9 +123,9 @@ class HomePage(BasePage):
             }}
         """)
         return btn
-    
+
     # Statut du projet
-    
+
     def _refresh_status(self):
         """Met à jour les indicateurs de statut."""
         # Vider
@@ -132,7 +133,7 @@ class HomePage(BasePage):
             item = self._status_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        
+
         # Profils
         profiles = list_profiles()
         self._status_layout.addWidget(self._status_row(
@@ -140,7 +141,7 @@ class HomePage(BasePage):
             f"{len(profiles)} profil(s)" if profiles else "Aucun profil",
             bool(profiles)
         ))
-        
+
         # GPU
         gpu_ok, gpu_msg = detect_gpu()
         self._status_layout.addWidget(self._status_row(
@@ -148,31 +149,31 @@ class HomePage(BasePage):
             gpu_msg,
             gpu_ok
         ))
-        
+
         self._status_layout.addStretch()
-        
+
     def _status_row(self, label: str, value: str, ok: bool) -> QWidget:
         row = QWidget()
         row.setStyleSheet("background-color: transparent;")
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
-        
+
         dot = QLabel("●")
-        dot.setFont(QFont("Segoe UI", 12))
+        dot.setFont(QFont("Sans Serif", 13))
         dot.setStyleSheet(f"color: {'#2e7d32' if ok else '#b91c1c'}; background-color: transparent;")
         dot.setFixedWidth(16)
-        
+
         lbl = QLabel(f"<b>{label}:</b>")
         lbl.setStyleSheet(f"color: {TEXT_PRIMARY}; background-color: transparent;")
-        lbl.setFont(QFont("Segoe UI", 10))
-        
+        lbl.setFont(QFont("Sans Serif", 11))
+
         val = QLabel(value)
         val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        val.setFont(QFont("Segoe UI", 10))
+        val.setFont(QFont("Sans Serif", 11))
         val.setStyleSheet(f"color: {'#2e7d32' if ok else '#b91c1c'}; background-color: transparent;")
         val.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        
+
         h.addWidget(dot)
         h.addWidget(lbl)
         h.addWidget(val)

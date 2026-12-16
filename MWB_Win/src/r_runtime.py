@@ -15,6 +15,9 @@ def resolve_rscript() -> str:
     if candidate:
         return candidate
 
+    if os.name != "nt":
+        raise FileNotFoundError("Rscript introuvable. Installez R et ajoutez-le au PATH.")
+
     roots = [
         Path("C:/Program Files/R"),
         Path("C:/Program Files (x86)/R"),

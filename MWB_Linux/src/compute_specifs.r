@@ -8,14 +8,14 @@
   # This allows auto-installing AND loading packages listed below.
   ipak <- function(pkg){
     options(repos = c(CRAN = "https://cloud.r-project.org"))
-    
+
     # Utiliser un répertoire utilisateur pour les packages R
     user_lib <- Sys.getenv("R_LIBS_USER")
     if (!dir.exists(user_lib)) {
         dir.create(user_lib, recursive = TRUE)
     }
     .libPaths(c(user_lib, .libPaths()))
-    
+
     new.pkg <- pkg[!(pkg %in% installed.packages()[, "Package"])]
     if (length(new.pkg)) {
         cat("Installation des packages R:", paste(new.pkg, collapse=", "), "\n")
@@ -39,8 +39,8 @@ execution_time <- paste(args[2])
 default_folder <- paste(args[3])
 print(default_folder)
 path_in <- paste(args[4])
-seuil <-paste(args[5])
-pos <- paste(args[6])
+seuil <- ifelse(length(args) >= 5, paste(args[5]), "")
+pos <- ifelse(length(args) >= 6, paste(args[6]), "")
 
 output_name_vertical <- paste0(default_folder, "/","specif_", seuil, pos, execution_time, ".tsv")
 
@@ -137,4 +137,3 @@ write.table(specif_table,
             row.names = TRUE,
             col.names = NA,
             quote = FALSE)
-
