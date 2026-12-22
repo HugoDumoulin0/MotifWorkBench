@@ -29,6 +29,32 @@ def record_backend_fallback():
     _unexpected_fallback = True
 
 
+def _strawberry_roots() -> list[Path]:
+    """Emplacements standards de Strawberry Perl, identiques à ceux de l'installateur."""
+    return [Path("C:/Strawberry"), Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Strawberry"]
+
+
+def ensure_perl_on_path() -> None:
+    """Ajoute Strawberry Perl au PATH du processus s'il est installé mais absent du PATH.
+
+    C'est le cas dans une fenêtre ouverte avant l'installation de Perl : sans cela,
+    CWB basculerait sur Docker.
+    """
+    if os.name != "nt" or shutil.which("perl") is not None:
+        return
+    for root in _strawberry_roots():
+        if (root / "perl/bin/perl.exe").is_file():
+            directories = [root / "perl/site/bin", root / "perl/bin", root / "c/bin"]
+            os.environ["PATH"] = os.pathsep.join(
+                [part for part in (os.environ.get("PATH", ""),) if part]
+                + [str(path) for path in directories if path.is_dir()]
+            )
+            return
+
+
+ensure_perl_on_path()
+
+
 def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 

@@ -160,6 +160,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(migrated["input_type"], "annotated_conllu")
         self.assertEqual(migrated["input_source_path"], "annotated")
 
+    @unittest.skipUnless(os.name == "nt" and DISTRIBUTION == "MWB_Win", "Windows only")
+    def test_windows_finds_strawberry_perl_missing_from_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "Strawberry"
+            perl = root / "perl/bin/perl.exe"
+            perl.parent.mkdir(parents=True)
+            perl.write_bytes(b"MZ")
+            empty = Path(temporary) / "empty"
+            empty.mkdir()
+            with patch.object(cwb_backend, "_strawberry_roots", return_value=[root]), patch.dict(os.environ, {"PATH": str(empty)}):
+                cwb_backend.ensure_perl_on_path()
+                self.assertEqual(Path(cwb_backend.shutil.which("perl")), perl)
+                before = os.environ["PATH"]
+                cwb_backend.ensure_perl_on_path()
+                self.assertEqual(os.environ["PATH"], before)
+
     def test_windows_native_binary_and_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
