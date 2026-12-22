@@ -61,7 +61,7 @@ def file_fingerprint(path) -> dict:
     """Hash file bytes, rejecting files changed while they are being read."""
     path = Path(path).absolute()
     current = path.stat()
-    identity = (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+    identity = (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
     memo = _fingerprint_memo.get()
     key = (str(path), identity)
     if memo is not None and key in memo:
@@ -72,10 +72,10 @@ def file_fingerprint(path) -> dict:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
         after = os.fstat(source.fileno())
-    identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+    identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
     current = path.stat()
     for stat in (after, current):
-        if identity != (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
+        if identity != (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns):
             raise OSError(f"File changed while checking reuse: {path}")
     result = {"path": str(path), "size": before.st_size, "sha256": digest.hexdigest()}
     if memo is not None:
