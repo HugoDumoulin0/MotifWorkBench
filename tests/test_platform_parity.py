@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -136,11 +137,24 @@ class RuntimeTests(unittest.TestCase):
             registry = root / "registry"
             registry.mkdir()
             success = subprocess.CompletedProcess([], 0, "CQP result", "")
-            with patch.object(cwb_backend, "project_root", return_value=root), patch.object(cwb_backend, "prepare_registry_variant", return_value=str(registry)), patch.object(cwb_backend, "local_cwb_available", return_value=True), patch.object(cwb_backend, "local_cwb_env", return_value={}), patch.object(cwb_backend, "force_docker_cwb", return_value=False), patch.object(cwb_backend.subprocess, "run", side_effect=[OSError("Missing native DLL"), success]) as run:
+            with patch.object(cwb_backend, "project_root", return_value=root), patch.object(cwb_backend, "prepare_registry_variant", return_value=str(registry)), patch.object(cwb_backend, "local_cwb_available", return_value=True), patch.object(cwb_backend, "local_cwb_env", return_value={}), patch.object(cwb_backend, "force_docker_cwb", return_value=False), patch.object(cwb_backend, "_run_local_perl_command", return_value=subprocess.CompletedProcess([], 1, "", "Missing native DLL")), patch.object(cwb_backend.subprocess, "run", return_value=success) as run:
                 result = cwb_backend.run_perl_cqp_script("src/cqp_general.pl", [], str(registry))
             self.assertIs(result, success)
             self.assertEqual(run.call_args.args[0][0], "docker")
             self.assertTrue(cwb_backend.had_unexpected_fallback())
+
+    def test_missing_perl_is_reported_as_a_failure(self):
+        result = cwb_backend._run_local_perl_command(["mwb-missing-program"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    @unittest.skipUnless(os.name == "nt" and DISTRIBUTION == "MWB_Win", "Windows only")
+    def test_timeout_also_stops_child_processes(self):
+        child = "import time; time.sleep(30)"
+        parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+        start = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            cwb_backend._run_local_perl_command([sys.executable, "-c", parent], capture_output=True, timeout=2)
+        self.assertLess(time.monotonic() - start, 15)
 
     def test_windows_profiles_keep_their_annotator_and_import_source(self):
         old = {"annotator_tool": "stanza", "use_gpu": True, "input_mode": "prepared_conllu_zip",

@@ -297,10 +297,26 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
     ]
 
 
-def _run_local_perl_command(command, **kwargs):
+def _stop_process_tree(process):
+    """Arrête Perl et le CQP qu'il a lancé : CQP garderait sinon les sorties ouvertes."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    process.kill()
+
+
+def _run_local_perl_command(command, timeout=None, capture_output=True, **kwargs):
+    if capture_output:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         # Console masquée, partagée avec le CQP lancé par Perl : sinon une fenêtre par requête.
-        return subprocess.run(command, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
+        with subprocess.Popen(command, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException:
+                _stop_process_tree(process)
+                raise
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     except OSError as error:
         # A missing native DLL or an unavailable Perl must still allow Docker.
         return subprocess.CompletedProcess(command, 1, "", str(error))
