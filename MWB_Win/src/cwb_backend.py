@@ -299,7 +299,8 @@ def _docker_script_command(script_rel: str, registry_path: str, script_args: lis
 
 def _run_local_perl_command(command, **kwargs):
     try:
-        return subprocess.run(command, **kwargs)
+        # Console masquée, partagée avec le CQP lancé par Perl : sinon une fenêtre par requête.
+        return subprocess.run(command, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
     except OSError as error:
         # A missing native DLL or an unavailable Perl must still allow Docker.
         return subprocess.CompletedProcess(command, 1, "", str(error))
@@ -369,6 +370,7 @@ def run_perl_cqp_script(
     docker_cmd = _docker_script_command(script_rel, registry_path, script_args)
     docker_result = subprocess.run(
         docker_cmd,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         capture_output=True,
         text=True,
         encoding="utf-8",

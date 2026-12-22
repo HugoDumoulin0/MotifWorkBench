@@ -512,7 +512,8 @@ def build_run_inputs(project_root, config):
                                 'needed <- c("dplyr","textometry","data.table","tidyr","tidyverse"); '
                                 'cat(jsonlite::toJSON(list(libraries=.libPaths(),home=R.home(),'
                                 'specifs_packages_available=all(needed %in% rownames(installed.packages()))), auto_unbox=TRUE))'],
-                               check=True, capture_output=True, text=True, timeout=30)
+                               check=True, capture_output=True, text=True, timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         r_settings = json.loads(r_info.stdout)
         r_libraries = r_settings["libraries"]
         if isinstance(r_libraries, str):

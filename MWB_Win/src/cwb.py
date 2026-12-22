@@ -138,6 +138,7 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except subprocess.CalledProcessError as exc:
                 stderr_text = exc.stderr or ""
@@ -155,6 +156,7 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                 else:
                     raise
@@ -183,7 +185,8 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
             "-R", (rel_registry / "merged").as_posix(),
             *common_encode_args,
         ]
-        subprocess.run(cmd_encode, check=True, capture_output=True, text=True, encoding="utf-8")
+        subprocess.run(cmd_encode, check=True, capture_output=True, text=True, encoding="utf-8",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         print("  -> Encodage CWB via Docker reussi")
 
     print(f"CWB indexing of corpus in {abs_registry}...")
@@ -202,6 +205,7 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             print("  -> Indexation CWB locale reussie")
             local_makeall_success = True
@@ -226,7 +230,8 @@ def main(dir_textes_vrt="", dir_cwb_corpus=""):
             "-r", rel_registry_for_docker.as_posix(),
             "-V", "merged"
         ]
-        subprocess.run(cmd_makeall, check=True, capture_output=True, text=True, encoding="utf-8")
+        subprocess.run(cmd_makeall, check=True, capture_output=True, text=True, encoding="utf-8",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         print("  -> Indexation CWB via Docker reussie")
     elif local_encode_error is None and local_makeall_success:
         _cleanup_registry_variants(abs_cwb_corpus)

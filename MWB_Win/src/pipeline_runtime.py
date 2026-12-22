@@ -71,7 +71,8 @@ def run_pattern_miner(project_root, corpus, output, minsup, threads, gap_min, ga
         try:
             with output.open("w", encoding="utf-8", newline="\n") as stream:
                 subprocess.run([str(binary)], cwd=binary.parent, stdout=stream, stderr=subprocess.PIPE,
-                               text=True, encoding="utf-8", check=True)
+                               text=True, encoding="utf-8", check=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return False
         except (OSError, subprocess.CalledProcessError):
             unexpected_fallback = True
@@ -86,7 +87,8 @@ def run_pattern_miner(project_root, corpus, output, minsup, threads, gap_min, ga
     try:
         subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", *docker_user_args(),
                         "-v", f"{root}:/data", "ubuntu:22.04", "bash", "-c", command],
-                       check=True, capture_output=True, text=True, encoding="utf-8")
+                       check=True, capture_output=True, text=True, encoding="utf-8",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.CalledProcessError) as error:
         details = getattr(error, "stderr", "") or str(error)
         raise RuntimeError(f"Impossible d'exécuter BideSpanTree. Vérifiez le binaire natif ou le démarrage de Docker.\n{details}") from error
@@ -119,7 +121,8 @@ def execution_provenance(project_root, fingerprint):
         tools["docker"] = fingerprint(docker)
         for name in sorted(images):
             result = subprocess.run([docker, "image", "inspect", "--format", "{{.Id}}", name],
-                                    check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)
+                                    check=True, capture_output=True, text=True, encoding="utf-8", timeout=10,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             identity = result.stdout.strip()
             if not identity.startswith("sha256:"):
                 raise ValueError(f"Unknown Docker image identity: {name}")

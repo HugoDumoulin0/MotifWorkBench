@@ -90,7 +90,8 @@ def _run_specifs_rscript(minsup_percent, execution_time, path_out, file_out, seu
         str(seuil),
         str(pos),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode != 0:
         details = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(f"Échec du calcul R des spécificités: {details or 'Rscript a retourné un code non nul.'}")

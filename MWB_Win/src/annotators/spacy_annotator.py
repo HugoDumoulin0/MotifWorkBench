@@ -116,7 +116,8 @@ class SpacyAnnotator(BaseAnnotator):
                         [sys.executable, "-m", "pip", "install", "spacy-curated-transformers>=0.2.0"],
                         check=True,
                         capture_output=True,
-                        text=True
+                        text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                     )
                     _log(f"✓ spacy-curated-transformers installé.")
                 except subprocess.CalledProcessError as e:
@@ -131,7 +132,8 @@ class SpacyAnnotator(BaseAnnotator):
                 [sys.executable, "-m", "spacy", "download", model_name],
                 check=True,
                 capture_output=True,
-                text=True
+                text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
             _log(f"Modèle SpaCy '{model_name}' téléchargé avec succès.")
         except subprocess.CalledProcessError as e:

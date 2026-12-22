@@ -16,6 +16,7 @@ def _detect_nvidia_gpu_name() -> str | None:
             capture_output=True,
             text=True,
             timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None
