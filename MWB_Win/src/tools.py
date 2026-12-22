@@ -120,6 +120,13 @@ def from_pk_corpus_to_list(dmt4_corpus):
         liste_motifs_clos_corpus.append(motif)
     return liste_motifs_clos_corpus
 
+def escape_cqp(value):
+    """Protège une valeur du corpus pour que CQP la cherche telle quelle, et non comme une regex."""
+    return re.sub(r'[\\.?*+|()\[\]{}^$"]',
+                  lambda match: f"\\x{ord(match[0]):02X}" if match[0] in '"^' else "\\" + match[0],
+                  str(value))
+
+
 def read_req_CQP(expr):
     # Remplacer les paires clé_"valeur" ou clé="valeur" dans les accolades par les conditions CQP correspondantes
     expr = re.sub(r'\{([^}]+)\}', lambda match: convert_to_cqp_condition(match.group(1)), expr)
@@ -130,14 +137,17 @@ def convert_to_cqp_condition(group):
     items = re.split(r'(?<!_)' r',(?=(?:[^"]*"[^"]*")*[^"]*$)', group)
     for condition in items:
         # Cas avec underscore : lemma_"monsieur" ou pos_"NOUN"
-        if "_" in condition and "=" not in condition:
+        quoted = re.fullmatch(r'\s*([^_="\s]+)[_=]"(.*)"\s*', condition)
+        if quoted:
+            key, value = quoted.groups()
+        elif "_" in condition and "=" not in condition:
             key, value = condition.split("_", 1)
             value = value.strip('"')
         else:
             key, value = condition.split("=", 1)
             value = value.strip('"')
         
-        conditions.append(f'{key}="{value}"')
+        conditions.append(f'{key}="{escape_cqp(value)}"')
     
     return "[" + " & ".join(conditions) + "]"
             

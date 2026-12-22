@@ -36,7 +36,7 @@ def compute_early_df_lemmes(seuil, early_pos4lemma, registry_path):
     print("index done")
     indice=0
     for lemma in liste_lemma[:seuil]:
-        req = f'[lemma="{lemma}"]'
+        req = f'[lemma="{tools.escape_cqp(lemma)}"]'
         indice+=1
         print(f"{indice} {lemma}")
         ligne_de_table = enslave_perl.cqp_freq_textes(req, registry_path)

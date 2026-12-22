@@ -175,7 +175,7 @@ def compute_freq_TextesLemma_AFC(seuil, execution_time, path_out, downhill_pos4l
     print("index done")
     indice=0
     for lemma in liste_lemma[:seuil]:
-        req = f'[lemma="{lemma}"]'
+        req = f'[lemma="{tools.escape_cqp(lemma)}"]'
         indice+=1
         print(f"{indice} {lemma}")
         ligne_de_table = enslave_perl.cqp_freq_textes(req, registry_path)
@@ -207,7 +207,7 @@ def compute_freq_Textes_BigramsLemma_noAFC(execution_time, path_out, seuil, regi
     indice=0
     for big in liste_bigrams_lemma[:seuil]:
         lemma1, lemma2 = big.split(" ")
-        req = f'[lemma="{lemma1}"][lemma="{lemma2}"]'
+        req = f'[lemma="{tools.escape_cqp(lemma1)}"][lemma="{tools.escape_cqp(lemma2)}"]'
         indice+=1
         print(f"{indice} {req}")
         ligne_de_table = enslave_perl.cqp_freq_textes(req, registry_path)
@@ -232,7 +232,7 @@ def compute_freq_TextesPos_AFC(execution_time, path_out, registry_path=None):
     nombre = len(liste_pos)
     print(f"Computing {nombre} pos freq X texte...")
     for pos in liste_pos:
-        pos = f'[pos="{pos}"]'
+        pos = f'[pos="{tools.escape_cqp(pos)}"]'
         ligne_de_table = enslave_perl.cqp_freq_textes(pos)
         lignes_table.append(ligne_de_table)
     df_pos = pd.DataFrame(lignes_table, index=liste_pos)

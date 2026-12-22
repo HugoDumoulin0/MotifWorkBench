@@ -160,6 +160,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(migrated["input_type"], "annotated_conllu")
         self.assertEqual(migrated["input_source_path"], "annotated")
 
+    @unittest.skipUnless(DISTRIBUTION == "MWB_Win", "Only fixed in MWB_Win so far")
+    def test_corpus_values_are_literal_in_cqp_queries(self):
+        import tools
+        self.assertEqual(tools.escape_cqp("aujourd'hui"), "aujourd'hui")
+        self.assertEqual(tools.escape_cqp("Mr.?"), r"Mr\.\?")
+        self.assertEqual(tools.escape_cqp('"'), r"\x22")
+        self.assertEqual(tools.read_req_CQP('{lemma_"?",pos_"PUNCT"}{lemma="="}'),
+                         r'[lemma="\?" & pos="PUNCT"][lemma="="]')
+
     @unittest.skipUnless(os.name == "nt" and DISTRIBUTION == "MWB_Win", "Windows only")
     def test_windows_finds_strawberry_perl_missing_from_path(self):
         with tempfile.TemporaryDirectory() as temporary:
