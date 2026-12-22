@@ -330,7 +330,7 @@ function Install-PythonDependencies([hashtable]$TorchMode) {
 
     Invoke-LoggedProcess -FilePath $VenvPython -Arguments @("-m", "pip", "install", "--upgrade", "pip") -StepLabel "Upgrade pip"
     Invoke-LoggedProcess -FilePath $VenvPython -Arguments @("-m", "pip", "install", "-r", $RequirementsFile) -StepLabel "Install requirements"
-    Invoke-LoggedProcess -FilePath $VenvPython -Arguments @("-m", "pip", "install", "torch", "torchvision", "--index-url", $TorchMode.Url) -StepLabel "Install Torch $($TorchMode.Label)"
+    Invoke-LoggedProcess -FilePath $VenvPython -Arguments @("-m", "pip", "install", "torch<2.16", "torchvision", "--index-url", $TorchMode.Url) -StepLabel "Install Torch $($TorchMode.Label)"
     Invoke-LoggedProcess -FilePath $VenvPython -Arguments @("-c", "import torch; print('torch=' + torch.__version__); print('cuda=' + str(torch.cuda.is_available())); print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none'))") -StepLabel "Verify Torch"
 }
 
