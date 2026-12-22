@@ -38,18 +38,29 @@ function Find-ExistingFile([string[]]$Candidates) {
     return $null
 }
 
+function Test-Python312([string]$Command, [string[]]$Prefix = @()) {
+    $ErrorActionPreference = "SilentlyContinue"
+    try {
+        $version = & $Command @Prefix -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
+        return ($LASTEXITCODE -eq 0 -and "$(@($version)[-1])".Trim() -eq "3.12")
+    } catch {
+        return $false
+    }
+}
+
+# The project targets Python 3.12: some pinned dependencies have no build for newer versions.
 function Find-PythonCommand {
     $py = Get-Command py.exe -ErrorAction SilentlyContinue
-    if ($py) {
+    if ($py -and (Test-Python312 $py.Source @("-3.12"))) {
         return @{
             Kind = "py"
             Command = $py.Source
-            Display = "$($py.Source) -3"
+            Display = "$($py.Source) -3.12"
         }
     }
 
     $python = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($python) {
+    if ($python -and (Test-Python312 $python.Source)) {
         return @{
             Kind = "python"
             Command = $python.Source
@@ -59,11 +70,8 @@ function Find-PythonCommand {
 
     $path = Find-ExistingFile @(
         "$env:LocalAppData\Programs\Python\Python312\python.exe",
-        "$env:LocalAppData\Programs\Python\Python313\python.exe",
         "$env:ProgramFiles\Python312\python.exe",
-        "$env:ProgramFiles\Python313\python.exe",
-        "C:\Python312\python.exe",
-        "C:\Python313\python.exe"
+        "C:\Python312\python.exe"
     )
     if ($path) {
         return @{
@@ -189,9 +197,9 @@ function Ensure-Python {
         return $pythonInfo
     }
 
-    Write-Log "Python not detected. Trying automatic install..."
+    Write-Log "Python 3.12 not detected. Trying automatic install..."
     try {
-        Install-WithWinget -PackageId "Python.Python.3.12" -Label "Python"
+        Install-WithWinget -PackageId "Python.Python.3.12" -Label "Python 3.12"
     } catch {
         Write-Log "Automatic install failed for Python: $($_.Exception.Message)"
         throw "Python was not installed automatically. Install Python 3.12 with standard options, then run this script again."
@@ -272,15 +280,18 @@ function Invoke-LoggedProcess(
 
 function Ensure-Venv([hashtable]$PythonInfo) {
     if (Test-Path -LiteralPath $VenvPython) {
-        Write-Log "Virtual environment already present: $VenvPython"
-        return
+        if (Test-Python312 $VenvPython) {
+            Write-Log "Virtual environment already present: $VenvPython"
+            return
+        }
+        Write-Log "Existing virtual environment does not use Python 3.12. Recreating it..."
     }
 
     Write-Log "Creating virtual environment..."
     if ($PythonInfo.Kind -eq "py") {
-        Invoke-LoggedProcess -FilePath $PythonInfo.Command -Arguments @("-3", "-m", "venv", ".venv") -StepLabel "Create venv"
+        Invoke-LoggedProcess -FilePath $PythonInfo.Command -Arguments @("-3.12", "-m", "venv", "--clear", ".venv") -StepLabel "Create venv"
     } else {
-        Invoke-LoggedProcess -FilePath $PythonInfo.Command -Arguments @("-m", "venv", ".venv") -StepLabel "Create venv"
+        Invoke-LoggedProcess -FilePath $PythonInfo.Command -Arguments @("-m", "venv", "--clear", ".venv") -StepLabel "Create venv"
     }
 }
 

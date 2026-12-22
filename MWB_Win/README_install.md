@@ -9,7 +9,7 @@
 
 ## Alternative
 
-1. Installer Python
+1. Installer Python 3.12 (version requise)
 2. Installer R
 3. Installer Strawberry Perl
 4. Récupérer le dossier `MWB_Win` du Github
